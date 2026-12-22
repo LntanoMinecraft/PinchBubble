@@ -9,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.InvocationTargetException
 
 class BubbleStateGuardTest {
 
@@ -543,5 +544,74 @@ class BubbleStateGuardTest {
             FakeControllerUnsupported::class.java.declaredMethods.toList(),
         )
         assertNull(unsupportedSelected)
+    }
+
+    enum class FakeEntryPoint {
+        TASKBAR_ICON_MENU,
+        LAUNCHER_ICON_MENU,
+        KEYBOARD_SHORTCUT,
+    }
+
+    enum class FakeUnknownEnum {
+        ALPHA,
+        BETA,
+    }
+
+    enum class FakeBubbleBarLocationEnum {
+        LEFT,
+        RIGHT,
+    }
+
+    @Suppress("unused", "UNUSED_PARAMETER")
+    class FakeControllerWithEnums {
+        fun expandStackAndSelectBubble(
+            taskInfo: ActivityManager.RunningTaskInfo,
+            entryPoint: FakeEntryPoint?,
+            dragData: FakeDragData?,
+        ) = Unit
+
+        fun expandStackAndSelectBubble(
+            taskInfo: ActivityManager.RunningTaskInfo,
+            location: FakeBubbleBarLocationEnum?,
+            unknown: FakeUnknownEnum?,
+        ) = Unit
+    }
+
+    @Test
+    fun buildInvocationArgs_fillsNonLocationEnumAndKeepsLocationAndDragNull() {
+        val methods = FakeControllerWithEnums::class.java.declaredMethods.toList()
+        val entryPointMethod = methods.first { m ->
+            m.parameterTypes.getOrNull(1) == FakeEntryPoint::class.java
+        }
+        val locationAndUnknownMethod = methods.first { m ->
+            m.parameterTypes.getOrNull(1) == FakeBubbleBarLocationEnum::class.java
+        }
+
+        val fakeFirstArg = Any()
+        val entryArgs = BubbleMethodSelector.buildInvocationArgs(entryPointMethod, fakeFirstArg)
+        assertEquals(3, entryArgs.size)
+        assertTrue(entryArgs[0] === fakeFirstArg)
+        assertEquals(FakeEntryPoint.KEYBOARD_SHORTCUT, entryArgs[1])
+        assertNull(entryArgs[2])
+
+        val locArgs = BubbleMethodSelector.buildInvocationArgs(locationAndUnknownMethod, fakeFirstArg)
+        assertEquals(3, locArgs.size)
+        assertTrue(locArgs[0] === fakeFirstArg)
+        assertNull(locArgs[1])
+        assertEquals(FakeUnknownEnum.ALPHA, locArgs[2])
+    }
+
+    @Test
+    fun formatThrowable_unwrapsInvocationTargetException() {
+        val rootCause = NullPointerException("Attempt to invoke Enum.ordinal()")
+        val wrapped = InvocationTargetException(rootCause)
+        val formatted = BubbleMethodSelector.formatThrowable(wrapped)
+        assertTrue(formatted.contains("NullPointerException"))
+        assertTrue(formatted.contains("Attempt to invoke Enum.ordinal()"))
+        assertFalse(formatted == "null")
+
+        val noMessage = NullPointerException()
+        val formattedNoMsg = BubbleMethodSelector.formatThrowable(noMessage)
+        assertEquals("NullPointerException", formattedNoMsg)
     }
 }

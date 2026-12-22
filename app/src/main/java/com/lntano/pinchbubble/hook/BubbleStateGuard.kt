@@ -3,6 +3,7 @@ package com.lntano.pinchbubble.hook
 import android.app.ActivityManager
 import android.app.TaskInfo
 import java.lang.ref.WeakReference
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 
 /**
@@ -294,12 +295,63 @@ internal object BubbleMethodSelector {
         return "${method.name}($params)"
     }
 
+    /**
+     * 构造反射调用参数：首参固定为目标对象，其余参数中除 BubbleBarLocation 外的枚举自动选取安全非空常量
+     * （避免 Android 17 BubbleLogger.logEntryPoint 对 null EntryPoint 调用 ordinal() 抛 NPE）；
+     * BubbleBarLocation 与 DragData 等可选参数保持 null，不改变用户气泡停靠位置。
+     */
+    fun buildInvocationArgs(method: Method, firstArg: Any): Array<Any?> {
+        val args = arrayOfNulls<Any?>(method.parameterCount)
+        if (args.isNotEmpty()) {
+            args[0] = firstArg
+        }
+        for (idx in 1 until method.parameterCount) {
+            val paramType = method.parameterTypes[idx]
+            if (paramType.isEnum && !paramType.simpleName.contains("BubbleBarLocation")) {
+                args[idx] = selectSafeEnumConstant(paramType)
+            }
+        }
+        return args
+    }
+
+    /**
+     * 解包 InvocationTargetException，避免反射异常日志仅打印 "null"。
+     */
+    fun formatThrowable(error: Throwable): String {
+        val root = if (error is InvocationTargetException) {
+            error.targetException ?: error
+        } else {
+            error
+        }
+        val simpleName = root.javaClass.simpleName.ifBlank { root.javaClass.name }
+        val message = root.message
+        return if (message.isNullOrBlank()) simpleName else "$simpleName: $message"
+    }
+
+    private fun selectSafeEnumConstant(enumType: Class<*>): Any? {
+        val constants = enumType.enumConstants ?: return null
+        if (constants.isEmpty()) return null
+        val byName = constants.mapNotNull { c ->
+            (c as? Enum<*>)?.let { it.name.uppercase() to c }
+        }
+        for (preferred in PREFERRED_ENUM_NAMES) {
+            byName.firstOrNull { (name, _) -> name == preferred }?.let { return it.second }
+        }
+        for (preferred in PREFERRED_ENUM_NAMES) {
+            byName.firstOrNull { (name, _) -> name.contains(preferred) }?.let { return it.second }
+        }
+        return constants.firstOrNull()
+    }
+
     private fun priorityOf(method: Method): Int {
         return when (method.parameterCount) {
             1 -> 0
             2 -> {
                 val secondName = method.parameterTypes[1].simpleName
-                if (secondName.contains("BubbleBarLocation") || secondName.contains("DragData")) {
+                if (secondName.contains("BubbleBarLocation") ||
+                    secondName.contains("DragData") ||
+                    secondName.contains("EntryPoint")
+                ) {
                     1
                 } else {
                     2
@@ -308,4 +360,18 @@ internal object BubbleMethodSelector {
             else -> 3 + method.parameterCount
         }
     }
+
+    private val PREFERRED_ENUM_NAMES = listOf(
+        "KEYBOARD_SHORTCUT",
+        "GESTURE",
+        "RECENTS",
+        "OVERVIEW",
+        "TASK_MENU",
+        "APP_MENU",
+        "LAUNCHER_ICON_MENU",
+        "TASKBAR_ICON_MENU",
+        "ALL_APPS_ICON_MENU",
+        "UNKNOWN",
+        "OTHER",
+    )
 }

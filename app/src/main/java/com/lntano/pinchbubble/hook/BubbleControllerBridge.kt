@@ -137,6 +137,7 @@ internal class BubbleControllerBridge(
         runOnBubbleMain(controller) {
             var markedPkg: String? = null
             var markedTaskId = -1
+            var attemptedMethodSignature: String? = null
             try {
                 val nowMs = SystemClock.elapsedRealtime()
                 val bubbleData = getFieldValue(controller, "mBubbleData")
@@ -249,11 +250,11 @@ internal class BubbleControllerBridge(
                 if (convertMethod != null) {
                     val convertTask = resolveConvertibleTask(controller, selectedTask)
                     if (convertTask != null && convertMethod.parameterTypes[0].isAssignableFrom(convertTask.javaClass)) {
-                        val args = arrayOfNulls<Any?>(convertMethod.parameterCount)
-                        args[0] = convertTask
+                        val signature = BubbleMethodSelector.formatMethodSignature(convertMethod)
+                        attemptedMethodSignature = signature
+                        val args = BubbleMethodSelector.buildInvocationArgs(convertMethod, convertTask)
                         convertMethod.invoke(controller, *args)
                         schedulePostActionHealthCheck(controller)
-                        val signature = BubbleMethodSelector.formatMethodSignature(convertMethod)
                         logger(
                             Log.INFO,
                             "${pointerCount}-finger pinch -> converted task [convert-task]: $packageName (taskId=${convertTask.taskId}, method=$signature, pending=${enrichedState.pendingTransitionCount}, selected=$selectedLabel)",
@@ -270,7 +271,7 @@ internal class BubbleControllerBridge(
                 val launchIntent = try {
                     context.packageManager.getLaunchIntentForPackage(packageName)
                 } catch (t: Throwable) {
-                    logOnce("launch_intent_$packageName", "Resolve launch intent failed for $packageName: ${t.message}")
+                    logOnce("launch_intent_$packageName", "Resolve launch intent failed for $packageName: ${BubbleMethodSelector.formatThrowable(t)}")
                     null
                 }
                 if (launchIntent == null) {
@@ -291,6 +292,7 @@ internal class BubbleControllerBridge(
                 val bubble = invokeGetOrCreateBubble(bubbleData, launchIntent)
                     ?: throw IllegalStateException("getOrCreateBubble returned null")
 
+                attemptedMethodSignature = "expandStackAndSelectAppBubble"
                 invokeExpandAppBubble(controller, bubble)
                 schedulePostActionHealthCheck(controller)
                 logger(
@@ -302,7 +304,9 @@ internal class BubbleControllerBridge(
                 if (markedPkg != null) {
                     enterGate.clearInFlight(markedPkg, markedTaskId)
                 }
-                logger(Log.ERROR, "Enter bubble failed: ${t.message}", t)
+                val detail = BubbleMethodSelector.formatThrowable(t)
+                val methodTag = attemptedMethodSignature?.let { " [$it]" }.orEmpty()
+                logger(Log.ERROR, "Enter bubble failed$methodTag: $detail", t)
             }
         }
     }
@@ -380,7 +384,7 @@ internal class BubbleControllerBridge(
                     null,
                 )
             } catch (t: Throwable) {
-                logger(Log.ERROR, "Exit bubble failed: ${t.message}", t)
+                logger(Log.ERROR, "Exit bubble failed: ${BubbleMethodSelector.formatThrowable(t)}", t)
             }
         }
     }
@@ -704,8 +708,7 @@ internal class BubbleControllerBridge(
         val target = candidates.firstOrNull()
             ?: throw NoSuchMethodException("BubbleController.expandStackAndSelectAppBubble(...) not found")
 
-        val args = arrayOfNulls<Any?>(target.parameterCount)
-        args[0] = bubble
+        val args = BubbleMethodSelector.buildInvocationArgs(target, bubble)
         target.invoke(controller, *args)
     }
 
