@@ -44,7 +44,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: wrapper
+          gradle-version: '8.13'
 
       - name: Run Unit Tests
         run: gradle testDebugUnitTest --no-configuration-cache
@@ -70,7 +70,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: wrapper
+          gradle-version: '8.13'
 
       - name: Ensure debug keystore
         run: |
@@ -118,7 +118,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: wrapper
+          gradle-version: '8.13'
 
       - name: Prepare Signing Keystore
         env:
