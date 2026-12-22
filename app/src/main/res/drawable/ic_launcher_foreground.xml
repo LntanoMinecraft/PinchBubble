@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+        2026 风格无描边柔光渐变叠层：严格收敛于 108dp 画布中心 46dp × 46dp（31..77）安全区内。
+        后层为大圆角应用窗口卡片，前层为柔和半透明交叠气泡圆球，呼应「窗口 <-> 气泡」切换语义。
+    -->
+    <path
+        android:pathData="M39,34 L63,34 A9,9 0 0,1 72,43 L72,65 A9,9 0 0,1 63,74 L43,74 A9,9 0 0,1 34,65 L34,43 A9,9 0 0,1 39,34 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="72"
+                android:endY="74"
+                android:startX="34"
+                android:startY="34"
+                android:type="linear">
+                <item
+                    android:color="#4DABF7"
+                    android:offset="0.0" />
+                <item
+                    android:color="#4285F4"
+                    android:offset="0.55" />
+                <item
+                    android:color="#7C5CFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <path
+        android:fillAlpha="0.88"
+        android:pathData="M61,51 A14,14 0 1,1 60.99,51 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="75"
+                android:endY="77"
+                android:startX="47"
+                android:startY="51"
+                android:type="linear">
+                <item
+                    android:color="#74C0FC"
+                    android:offset="0.0" />
+                <item
+                    android:color="#4285F4"
+                    android:offset="0.55" />
+                <item
+                    android:color="#6741D9"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 气泡高光柔圆，强化层次而无细描边 -->
+    <path
+        android:fillAlpha="0.34"
+        android:fillColor="#FFFFFF"
+        android:pathData="M56.5,58 A5.5,5.5 0 1,1 56.49,58 Z" />
+</vector>

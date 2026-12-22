@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">轻捏气泡</string>
+    <string name="app_description">三指或四指收拢将当前应用转入气泡模式，张开退出气泡恢复全屏（LSPosed API 102）</string>
+
+    <!-- 状态卡片 -->
+    <string name="status_section_title">运行状态</string>
+    <string name="status_active">已激活</string>
+    <string name="status_not_hooked">等待重启 SystemUI</string>
+    <string name="status_inactive">未激活</string>
+    <string name="status_scope_missing">作用域未勾选</string>
+    <string name="status_framework_line">框架：%1$s（API %2$d）</string>
+    <string name="status_framework_disconnected">未检测到 LSPosed API 102 服务，请在管理器中启用模块并勾选系统界面。</string>
+    <string name="status_systemui_ready">SystemUI 已挂载 · 耗时 %1$d ms</string>
+    <string name="status_systemui_pending">SystemUI 尚未响应，请重启系统界面或重启设备。</string>
+    <string name="status_chip_controller_ok">气泡控制器就绪</string>
+    <string name="status_chip_controller_wait">气泡控制器等待中</string>
+    <string name="status_chip_monitor_ok">输入监听就绪</string>
+    <string name="status_chip_monitor_wait">输入监听等待中</string>
+    <string name="status_chip_config_ok">配置已同步</string>
+    <string name="status_chip_config_wait">配置未同步</string>
+    <string name="status_home_package">内置排除桌面：%1$s</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_request_scope">申请作用域</string>
+    <string name="msg_scope_requested">已向 LSPosed 请求 com.android.systemui 作用域</string>
+    <string name="msg_scope_approved">作用域已生效，重启系统界面后开始工作</string>
+    <string name="msg_scope_failed">作用域申请失败：%1$s</string>
+    <string name="action_restart_systemui">重启系统界面</string>
+    <string name="action_restarting_systemui">正在重启…</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm_restart">立即重启</string>
+    <string name="dialog_restart_title">重启系统界面</string>
+    <string name="dialog_restart_message">将通过可选 Root（su）重启 com.android.systemui，状态栏会短暂消失数秒，模块将在约 12 秒后自动完成延迟挂载。\n\n日常手势功能本身无需 Root，若未授权 Root 也可在 LSPosed 管理器中重启系统界面。</string>
+    <string name="msg_restart_success">已重启系统界面，约 12 秒后自动刷新状态</string>
+    <string name="msg_restart_no_root">未获取到 Root 权限，请在 LSPosed 管理器中重启系统界面</string>
+    <string name="msg_restart_timeout">等待 Root 授权超时，请检查授权管理器</string>
+    <string name="msg_restart_failed">重启系统界面失败：%1$s</string>
+
+    <!-- 手势控制 -->
+    <string name="gesture_section_title">三指 / 四指手势</string>
+    <string name="gesture_master_title">启用三指 / 四指气泡手势</string>
+    <string name="gesture_master_subtitle">修改后免重启即时生效</string>
+    <string name="gesture_pinch_title">三指 / 四指收拢进入气泡</string>
+    <string name="gesture_pinch_subtitle">将当前前台应用以气泡窗口打开</string>
+    <string name="gesture_spread_title">三指 / 四指张开退出气泡</string>
+    <string name="gesture_spread_subtitle">将当前展开的气泡应用恢复全屏</string>
+    <string name="gesture_threshold_title">触发距离阈值</string>
+    <string name="gesture_threshold_subtitle">越小越灵敏，增大可减少多指误触</string>
+    <string name="gesture_threshold_value">%1$d dp</string>
+    <string name="gesture_threshold_hint_sensitive">灵敏（%1$d dp）</string>
+    <string name="gesture_threshold_hint_strict">防误触（%1$d dp）</string>
+    <string name="msg_prefs_unavailable">LSPosed 服务未连接，无法写入配置</string>
+
+    <!-- 防误触与排除列表 -->
+    <string name="guard_section_title">防误触与排除</string>
+    <string name="guard_keyguard_title">锁屏时自动忽略</string>
+    <string name="guard_keyguard_subtitle">锁屏界面不响应三指 / 四指手势</string>
+    <string name="guard_excluded_title">排除应用列表</string>
+    <string name="guard_excluded_summary_empty">默认已排除系统桌面与 SystemUI</string>
+    <string name="guard_excluded_summary_count">已排除 %1$d 个应用（另含默认桌面与 SystemUI）</string>
+    <string name="excluded_sheet_title">排除应用</string>
+    <string name="excluded_sheet_subtitle">勾选项在屏幕前台时不触发收拢进气泡</string>
+    <string name="excluded_search_placeholder">搜索应用名或包名</string>
+    <string name="excluded_manual_placeholder">手动添加包名，例如 com.example.game</string>
+    <string name="excluded_manual_add">添加</string>
+    <string name="excluded_empty_search">未找到匹配的应用</string>
+    <string name="excluded_uninstalled_label">未安装应用</string>
+    <string name="excluded_badge_count">%1$d 项</string>
+
+    <!-- 运行日志 -->
+    <string name="logs_section_title">运行日志</string>
+    <string name="logs_title">SystemUI 事件与异常日志</string>
+    <string name="logs_count">%1$d 条</string>
+    <string name="logs_empty">暂无事件记录，触发手势或刷新后查看。</string>
+    <string name="logs_copy">复制</string>
+    <string name="logs_clear">清空</string>
+    <string name="msg_logs_copied">日志已复制到剪贴板</string>
+    <string name="msg_logs_cleared">已请求清空日志</string>
+
+    <!-- 外观与语言 -->
+    <string name="appearance_section_title">外观</string>
+    <string name="theme_mode_title">深浅色模式</string>
+    <string name="theme_mode_system">跟随系统</string>
+    <string name="theme_mode_light">浅色</string>
+    <string name="theme_mode_dark">深色</string>
+    <string name="dynamic_color_title">动态取色</string>
+    <string name="dynamic_color_subtitle">跟随系统壁纸主题色</string>
+    <string name="accent_palette_title">主题色盘</string>
+    <string name="language_title">应用语言</string>
+    <string name="language_system">跟随系统</string>
+    <string name="language_zh">简体中文</string>
+    <string name="language_en">English</string>
+
+    <!-- 关于页 -->
+    <string name="about_entry_title">关于 %1$s</string>
+    <string name="about_title">关于</string>
+    <string name="about_back">返回</string>
+    <string name="about_tagline">三指或四指收拢进气泡，张开回全屏</string>
+    <string name="about_github_title">项目主页（GitHub）</string>
+    <string name="about_github_subtitle">LntanoMinecraft/PinchBubble</string>
+    <string name="about_coolapk_title">开发者酷安</string>
+    <string name="about_coolapk_subtitle">Lntano</string>
+    <string name="about_upstream_title">上游灵感来源</string>
+    <string name="about_upstream_subtitle">sakurakingfifth-debug/Pixel-Plugin-Tuner</string>
+    <string name="action_done">完成</string>
+</resources>

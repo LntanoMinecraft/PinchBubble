@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PinchBubble</string>
+    <string name="app_description">3- or 4-finger pinch to bubble the foreground app; spread to return to fullscreen (LSPosed API 102)</string>
+
+    <!-- Status Card -->
+    <string name="status_section_title">Status</string>
+    <string name="status_active">Active</string>
+    <string name="status_not_hooked">Restart SystemUI</string>
+    <string name="status_inactive">Inactive</string>
+    <string name="status_scope_missing">Scope Missing</string>
+    <string name="status_framework_line">Framework: %1$s (API %2$d)</string>
+    <string name="status_framework_disconnected">LSPosed API 102 service unavailable. Enable this module for System UI in LSPosed.</string>
+    <string name="status_systemui_ready">SystemUI hooked · %1$d ms</string>
+    <string name="status_systemui_pending">SystemUI did not respond. Restart System UI or reboot.</string>
+    <string name="status_chip_controller_ok">Controller Ready</string>
+    <string name="status_chip_controller_wait">Controller Pending</string>
+    <string name="status_chip_monitor_ok">Input Ready</string>
+    <string name="status_chip_monitor_wait">Input Pending</string>
+    <string name="status_chip_config_ok">Config Synced</string>
+    <string name="status_chip_config_wait">Config Unsynced</string>
+    <string name="status_home_package">Built-in excluded launcher: %1$s</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_request_scope">Request Scope</string>
+    <string name="msg_scope_requested">Requested com.android.systemui scope from LSPosed</string>
+    <string name="msg_scope_approved">Scope granted. Restart System UI to take effect.</string>
+    <string name="msg_scope_failed">Scope request failed: %1$s</string>
+    <string name="action_restart_systemui">Restart System UI</string>
+    <string name="action_restarting_systemui">Restarting…</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm_restart">Restart Now</string>
+    <string name="dialog_restart_title">Restart System UI</string>
+    <string name="dialog_restart_message">Restart com.android.systemui via optional Root (su). The status bar will briefly disappear and the module will attach after ~12s.\n\nCore gestures do not require Root; without Root you can restart System UI from LSPosed Manager.</string>
+    <string name="msg_restart_success">System UI restarted; status will refresh in ~12s</string>
+    <string name="msg_restart_no_root">Root permission unavailable; restart System UI in LSPosed Manager</string>
+    <string name="msg_restart_timeout">Timed out waiting for Root authorization</string>
+    <string name="msg_restart_failed">Failed to restart System UI: %1$s</string>
+
+    <!-- Gesture Controls -->
+    <string name="gesture_section_title">3- &amp; 4-Finger Gesture</string>
+    <string name="gesture_master_title">Enable 3- &amp; 4-finger bubble gesture</string>
+    <string name="gesture_master_subtitle">Applies live without restarting System UI</string>
+    <string name="gesture_pinch_title">Pinch to enter bubble</string>
+    <string name="gesture_pinch_subtitle">Open the current foreground app as a bubble</string>
+    <string name="gesture_spread_title">Spread to exit bubble</string>
+    <string name="gesture_spread_subtitle">Return the expanded bubble app to fullscreen</string>
+    <string name="gesture_threshold_title">Trigger radius delta</string>
+    <string name="gesture_threshold_subtitle">Lower is more sensitive; higher reduces accidental triggers</string>
+    <string name="gesture_threshold_value">%1$d dp</string>
+    <string name="gesture_threshold_hint_sensitive">Sensitive (%1$d dp)</string>
+    <string name="gesture_threshold_hint_strict">Strict (%1$d dp)</string>
+    <string name="msg_prefs_unavailable">LSPosed service disconnected; cannot save config</string>
+
+    <!-- Anti-mistouch & Exclusions -->
+    <string name="guard_section_title">Exclusions</string>
+    <string name="guard_keyguard_title">Ignore on lock screen</string>
+    <string name="guard_keyguard_subtitle">Disable bubble gestures while device is locked</string>
+    <string name="guard_excluded_title">Excluded apps</string>
+    <string name="guard_excluded_summary_empty">Launcher and System UI are excluded by default</string>
+    <string name="guard_excluded_summary_count">%1$d apps excluded (plus Launcher &amp; System UI)</string>
+    <string name="excluded_sheet_title">Excluded Apps</string>
+    <string name="excluded_sheet_subtitle">Selected apps ignore pinch-to-bubble when in foreground</string>
+    <string name="excluded_search_placeholder">Search app name or package</string>
+    <string name="excluded_manual_placeholder">Add package manually, e.g. com.example.game</string>
+    <string name="excluded_manual_add">Add</string>
+    <string name="excluded_empty_search">No matching apps</string>
+    <string name="excluded_uninstalled_label">Not installed</string>
+    <string name="excluded_badge_count">%1$d</string>
+
+    <!-- Logs -->
+    <string name="logs_section_title">Diagnostics</string>
+    <string name="logs_title">SystemUI events &amp; errors</string>
+    <string name="logs_count">%1$d</string>
+    <string name="logs_empty">No events yet. Trigger a gesture or tap Refresh.</string>
+    <string name="logs_copy">Copy</string>
+    <string name="logs_clear">Clear</string>
+    <string name="msg_logs_copied">Logs copied to clipboard</string>
+    <string name="msg_logs_cleared">Clear log request sent</string>
+
+    <!-- Appearance & Language -->
+    <string name="appearance_section_title">Appearance</string>
+    <string name="theme_mode_title">Theme</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_dark">Dark</string>
+    <string name="dynamic_color_title">Dynamic color</string>
+    <string name="dynamic_color_subtitle">Match system wallpaper palette</string>
+    <string name="accent_palette_title">Color palette</string>
+    <string name="language_title">Language</string>
+    <string name="language_system">System</string>
+    <string name="language_zh">简体中文</string>
+    <string name="language_en">English</string>
+
+    <!-- About -->
+    <string name="about_entry_title">About %1$s</string>
+    <string name="about_title">About</string>
+    <string name="about_back">Back</string>
+    <string name="about_tagline">3- or 4-finger pinch to bubble, spread to fullscreen</string>
+    <string name="about_github_title">GitHub Repository</string>
+    <string name="about_github_subtitle">LntanoMinecraft/PinchBubble</string>
+    <string name="about_coolapk_title">Developer on CoolApk</string>
+    <string name="about_coolapk_subtitle">Lntano</string>
+    <string name="about_upstream_title">Upstream Inspiration</string>
+    <string name="about_upstream_subtitle">sakurakingfifth-debug/Pixel-Plugin-Tuner</string>
+    <string name="action_done">Done</string>
+</resources>
