@@ -317,32 +317,33 @@ internal class SystemUiBubbleHook(
     }
 
     private fun handlePinchEnterBubble(context: Context, config: GestureConfig, pointerCount: Int) {
-        val foregroundPkg = resolveForegroundPackage(context)
-        if (foregroundPkg == null) {
-            recordLog(Log.INFO, "${pointerCount}-finger pinch ignored: foreground package unavailable", null)
+        val runningTasks = resolveTopRunningTasks(context)
+        if (runningTasks.isEmpty()) {
+            recordLog(Log.INFO, "${pointerCount}-finger pinch ignored: running tasks unavailable", null)
             return
         }
         val homePkg = homePackageRef ?: resolveHomePackage(context).also { homePackageRef = it }
-        if (config.shouldIgnorePackage(foregroundPkg, homePkg)) {
-            recordLog(Log.INFO, "${pointerCount}-finger pinch ignored (excluded): $foregroundPkg", null)
-            return
-        }
-        controllerBridge.enterBubbleMode(context, foregroundPkg, pointerCount)
+        controllerBridge.enterBubbleMode(
+            context = context,
+            runningTasks = runningTasks,
+            homePackage = homePkg,
+            config = config,
+            pointerCount = pointerCount,
+        )
     }
 
-    private fun resolveForegroundPackage(context: Context): String? {
+    private fun resolveTopRunningTasks(context: Context): List<ActivityManager.RunningTaskInfo> {
         return try {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                ?: return null
+                ?: return emptyList()
             @Suppress("DEPRECATION")
-            val topTask = am.getRunningTasks(1)?.firstOrNull()
-            topTask?.topActivity?.packageName
+            am.getRunningTasks(MAX_RUNNING_TASKS) ?: emptyList()
         } catch (t: Throwable) {
             if (!loggedTaskLookupFailure) {
                 loggedTaskLookupFailure = true
                 recordLog(Log.WARN, "Top-task lookup failed: ${t.message}", null)
             }
-            null
+            emptyList()
         }
     }
 
@@ -386,25 +387,43 @@ internal class SystemUiBubbleHook(
     private fun registerStatusProbeReceiver(app: Application) {
         if (statusReceiverRef != null) return
         try {
+            val mainHandler = Handler(Looper.getMainLooper())
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     when (intent?.action) {
                         GestureConfig.ACTION_STATUS_PING -> {
-                            val extras = Bundle().apply {
-                                putBoolean(
-                                    GestureConfig.EXTRA_CONTROLLER_READY,
-                                    controllerBridge.isControllerReady,
-                                )
-                                putBoolean(
-                                    GestureConfig.EXTRA_MONITOR_READY,
-                                    inputMonitorRef != null && inputReceiverRef != null,
-                                )
-                                putBoolean(GestureConfig.EXTRA_CONFIG_SYNCED, configSynced)
-                                putLong(GestureConfig.EXTRA_INSTALL_MS, hookInstallMs)
-                                putString(GestureConfig.EXTRA_HOME_PACKAGE, homePackageRef.orEmpty())
-                                putStringArrayList(GestureConfig.EXTRA_LOGS, snapshotLogs())
+                            if (!controllerBridge.isControllerReady) {
+                                setResult(Activity.RESULT_OK, "ok", buildStatusExtras(QueueHealthSnapshot()))
+                                return
                             }
-                            setResult(Activity.RESULT_OK, "ok", extras)
+                            val pendingResult = goAsync()
+                            val finished = AtomicBoolean(false)
+                            val timeoutRunnable = Runnable {
+                                if (finished.compareAndSet(false, true)) {
+                                    runCatching {
+                                        pendingResult.setResult(
+                                            Activity.RESULT_OK,
+                                            "ok",
+                                            buildStatusExtras(controllerBridge.latestQueueHealth),
+                                        )
+                                        pendingResult.finish()
+                                    }
+                                }
+                            }
+                            mainHandler.postDelayed(timeoutRunnable, STATUS_PROBE_TIMEOUT_MS)
+                            controllerBridge.probeQueueHealthAsync { health ->
+                                mainHandler.removeCallbacks(timeoutRunnable)
+                                if (finished.compareAndSet(false, true)) {
+                                    runCatching {
+                                        pendingResult.setResult(
+                                            Activity.RESULT_OK,
+                                            "ok",
+                                            buildStatusExtras(health),
+                                        )
+                                        pendingResult.finish()
+                                    }
+                                }
+                            }
                         }
 
                         GestureConfig.ACTION_CLEAR_LOGS -> {
@@ -423,6 +442,24 @@ internal class SystemUiBubbleHook(
         } catch (t: Throwable) {
             recordLog(Log.WARN, "Status probe receiver failed: ${t.message}", null)
         }
+    }
+
+    private fun buildStatusExtras(health: QueueHealthSnapshot): Bundle = Bundle().apply {
+        putBoolean(
+            GestureConfig.EXTRA_CONTROLLER_READY,
+            controllerBridge.isControllerReady,
+        )
+        putBoolean(
+            GestureConfig.EXTRA_MONITOR_READY,
+            inputMonitorRef != null && inputReceiverRef != null,
+        )
+        putBoolean(GestureConfig.EXTRA_CONFIG_SYNCED, configSynced)
+        putLong(GestureConfig.EXTRA_INSTALL_MS, hookInstallMs)
+        putString(GestureConfig.EXTRA_HOME_PACKAGE, homePackageRef.orEmpty())
+        putStringArrayList(GestureConfig.EXTRA_LOGS, snapshotLogs())
+        putInt(GestureConfig.EXTRA_PENDING_TRANSITIONS, health.pendingCount)
+        putBoolean(GestureConfig.EXTRA_QUEUE_STUCK, health.isStuck)
+        putLong(GestureConfig.EXTRA_QUEUE_BUSY_MS, health.busyDurationMs)
     }
 
     /**
@@ -478,6 +515,8 @@ internal class SystemUiBubbleHook(
 
     private companion object {
         const val DEFERRED_SETUP_DELAY_MS = 12_000L
+        const val MAX_RUNNING_TASKS = 5
+        const val STATUS_PROBE_TIMEOUT_MS = 600L
         const val INPUT_MONITOR_NAME = "PinchBubble multi-finger monitor"
         const val INPUT_MONITOR_COMPAT_CLASS =
             "com.android.systemui.shared.system.InputMonitorCompat"

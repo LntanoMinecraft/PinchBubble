@@ -375,6 +375,35 @@ class FourFingerGestureRecognizerTest {
     }
 
     @Test
+    fun defaultCooldown_blocksRepeatWithin1500msAndAllowsAfter() {
+        val recognizer = FourFingerGestureRecognizer()
+        val config = GestureConfig(enabled = true, thresholdDp = 30)
+        val density = 2.0f // 60px
+
+        // 第一次触发于 t = 1_100
+        recognizer.onTouchFrame(TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_000L, squarePointers(300f), density, config)
+        assertEquals(
+            GestureAction.PINCH_ENTER_BUBBLE,
+            recognizer.onTouchFrame(TouchPhase.MOVE, true, 1_100L, squarePointers(200f), density, config),
+        )
+        recognizer.onTouchFrame(TouchPhase.UP_OR_CANCEL, true, 1_150L, squarePointers(200f), density, config)
+
+        // 1000ms 后（< 默认 1500ms）不应再次触发
+        recognizer.onTouchFrame(TouchPhase.DOWN_OR_POINTER_DOWN, true, 2_000L, squarePointers(200f), density, config)
+        assertNull(
+            recognizer.onTouchFrame(TouchPhase.MOVE, true, 2_100L, squarePointers(300f), density, config),
+        )
+        recognizer.onTouchFrame(TouchPhase.UP_OR_CANCEL, true, 2_150L, squarePointers(300f), density, config)
+
+        // 1600ms 后（>= 默认 1500ms）应正常触发
+        recognizer.onTouchFrame(TouchPhase.DOWN_OR_POINTER_DOWN, true, 2_600L, squarePointers(200f), density, config)
+        assertEquals(
+            GestureAction.SPREAD_EXIT_BUBBLE,
+            recognizer.onTouchFrame(TouchPhase.MOVE, true, 2_700L, squarePointers(300f), density, config),
+        )
+    }
+
+    @Test
     fun shouldIgnorePackage_excludesSystemUiSelfLauncherAndUserDenylist() {
         val config = GestureConfig(excludedPackages = setOf("com.miHoYo.GenshinImpact"))
         val home = "com.google.android.apps.nexuslauncher"

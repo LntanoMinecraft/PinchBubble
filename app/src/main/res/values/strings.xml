@@ -19,6 +19,9 @@
     <string name="status_chip_monitor_wait">输入监听等待中</string>
     <string name="status_chip_config_ok">配置已同步</string>
     <string name="status_chip_config_wait">配置未同步</string>
+    <string name="status_queue_stuck_badge">队列卡住</string>
+    <string name="status_queue_stuck_title">检测到系统气泡队列卡住</string>
+    <string name="status_queue_stuck_desc">当前有 %1$d 个气泡转场已停滞 %2$d 秒，所有气泡可能暂时无法打开，建议点击下方「重启系统界面」恢复。</string>
     <string name="status_home_package">内置排除桌面：%1$s</string>
     <string name="action_refresh">刷新</string>
     <string name="action_request_scope">申请作用域</string>

@@ -1,16 +1,23 @@
 package com.lntano.pinchbubble.hook
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import com.lntano.pinchbubble.model.GestureConfig
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 
 /**
  * 封装 WM Shell BubbleController 捕获与反射操作（仅依赖标准库与 libxposed API，零 UI 引用）。
- * 所有 Bubble 状态读写统一派发至 WM Shell 的 mMainExecutor（wmshell.main），避免跨线程竞态。
+ * 所有 Bubble 状态读写统一派发至 WM Shell 的 mMainExecutor（wmshell.main），避免跨线程竞态与锁内阻塞 IPC。
  */
 internal class BubbleControllerBridge(
     private val classLoader: ClassLoader,
@@ -20,8 +27,20 @@ internal class BubbleControllerBridge(
     @Volatile
     private var controllerRef: Any? = null
 
+    // 仅在 wmshell.main 线程读写
+    private val enterGate = BubbleEnterGate()
+    private val queueHealthTracker = BubbleQueueHealthTracker()
+    private val loggedReflectionFailures = ConcurrentHashMap.newKeySet<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var pendingHealthCheckRunnable: Runnable? = null
+
     val isControllerReady: Boolean
         get() = controllerRef != null
+
+    val latestQueueHealth: QueueHealthSnapshot
+        get() = queueHealthTracker.latest
 
     /**
      * 在 onPackageReady 阶段以极低开销挂载单例捕获点（无 DexKit / 无全量扫描）。
@@ -49,7 +68,7 @@ internal class BubbleControllerBridge(
                     hooksInstalled++
                 }
         }.onFailure { t ->
-            logger(android.util.Log.WARN, "Bubble factory hook unavailable: ${t.message}", null)
+            logger(Log.WARN, "Bubble factory hook unavailable: ${t.message}", null)
         }
 
         // 2. 兜底捕获点：BubbleController 构造器及少量低频生命周期方法（抗 Dagger 工厂类名变动）
@@ -68,56 +87,222 @@ internal class BubbleControllerBridge(
                     }
             }
         }.onFailure { t ->
-            logger(android.util.Log.ERROR, "BubbleController capture hook failed: ${t.message}", t)
+            logger(Log.ERROR, "BubbleController capture hook failed: ${t.message}", t)
         }
 
         return hooksInstalled
     }
 
     /**
-     * 将指定前台应用转入 Android 16/17 WM Shell 应用气泡模式。
+     * 在 wmshell.main 线程异步探测一次 TaskViewTransitions 队列健康快照，绝不阻塞调用方。
      */
-    fun enterBubbleMode(context: Context, packageName: String, pointerCount: Int = 4) {
+    fun probeQueueHealthAsync(onResult: (QueueHealthSnapshot) -> Unit) {
         val controller = controllerRef
         if (controller == null) {
-            logger(android.util.Log.WARN, "${pointerCount}-finger pinch ignored: BubbleController not ready", null)
+            onResult(queueHealthTracker.latest)
             return
         }
+        val dispatched = runOnBubbleMain(controller) {
+            val snapshot = try {
+                inspectQueueHealthOnBubbleMain(controller, SystemClock.elapsedRealtime())
+            } catch (t: Throwable) {
+                logOnce("probe_queue_health", "Queue health probe failed: ${t.message}")
+                queueHealthTracker.latest
+            }
+            onResult(snapshot)
+        }
+        if (!dispatched) {
+            onResult(queueHealthTracker.latest)
+        }
+    }
 
-        val launchIntent = try {
-            context.packageManager.getLaunchIntentForPackage(packageName)
-        } catch (t: Throwable) {
-            logger(android.util.Log.WARN, "Resolve launch intent failed for $packageName: ${t.message}", null)
-            null
-        }
-        if (launchIntent == null) {
-            logger(android.util.Log.INFO, "${pointerCount}-finger pinch ignored: no launcher activity ($packageName)", null)
+    /**
+     * 将当前最顶层全屏前台应用转入气泡模式。
+     * 优先走 expandStackAndSelectBubble(RunningTaskInfo, ...) 的 convert-task 路径，
+     * 仅在找不到重载或任务缺少 token/baseActivity 时回退到 intent-fallback。
+     */
+    fun enterBubbleMode(
+        context: Context,
+        runningTasks: List<ActivityManager.RunningTaskInfo>,
+        homePackage: String?,
+        config: GestureConfig,
+        pointerCount: Int = 4,
+    ) {
+        val controller = controllerRef
+        if (controller == null) {
+            logger(Log.WARN, "${pointerCount}-finger pinch ignored: BubbleController not ready", null)
             return
         }
-        launchIntent.setPackage(packageName)
-        launchIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
-        )
 
         runOnBubbleMain(controller) {
+            var markedPkg: String? = null
+            var markedTaskId = -1
             try {
+                val nowMs = SystemClock.elapsedRealtime()
                 val bubbleData = getFieldValue(controller, "mBubbleData")
                     ?: throw IllegalStateException("mBubbleData is null")
 
-                // 在 wmshell.main 线程内安全检查是否已是活跃气泡，避免跨线程读 mBubbles 竞态
-                val activeBubbles = getFieldValue(bubbleData, "mBubbles") as? List<*>
-                if (activeBubbles?.any { isAppBubbleForPackage(it, packageName) } == true) {
-                    logger(android.util.Log.INFO, "${pointerCount}-finger pinch skipped: already active bubble ($packageName)", null)
+                val state = readRuntimeStateOnBubbleMain(controller, bubbleData, nowMs)
+                val selectedLabel = state.selectedBubbleKey ?: "none"
+
+                // 队列或动画忙碌、或气泡栈已展开时直接快速短路，绝不往拥塞队列继续塞入任务
+                if (state.pendingTransitionCount > 0) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch rejected [busy]: pending=${state.pendingTransitionCount}, selected=$selectedLabel",
+                        null,
+                    )
                     return@runOnBubbleMain
                 }
+                if (state.isExpansionAnimating) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch rejected [busy]: expansion animating (pending=0, selected=$selectedLabel)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+                if (state.hasPreparingTransition) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch rejected [busy]: preparing transition (pending=0, selected=$selectedLabel)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+                if (state.isStackExpanded) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch rejected [expanded]: stack already expanded (pending=0, selected=$selectedLabel)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+
+                // 在 wmshell.main 线程结合活跃气泡集合过滤真正的前台全屏任务
+                val candidates = runningTasks.mapIndexed { index, task -> toCandidate(index, task) }
+                val decision = ForegroundTaskSelector.select(
+                    candidates = candidates,
+                    activeBubblePackages = state.activeStackPackages,
+                )
+                val selectedCandidate = when (decision) {
+                    is ForegroundTaskDecision.Ignored -> {
+                        val pkgSuffix = decision.packageName?.let { " ($it)" }.orEmpty()
+                        logger(
+                            Log.INFO,
+                            "${pointerCount}-finger pinch ignored: ${decision.reason}$pkgSuffix (pending=${state.pendingTransitionCount}, selected=$selectedLabel)",
+                            null,
+                        )
+                        return@runOnBubbleMain
+                    }
+
+                    is ForegroundTaskDecision.Selected -> decision.candidate
+                }
+
+                val selectedTask = runningTasks[selectedCandidate.index]
+                val packageName = selectedCandidate.packageName ?: return@runOnBubbleMain
+                if (config.shouldIgnorePackage(packageName, homePackage)) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch ignored (excluded): $packageName (pending=${state.pendingTransitionCount}, selected=$selectedLabel)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+
+                val appKey = resolveAppBubbleKey(packageName)
+                val taskKey = resolveTaskBubbleKey(selectedTask)
+                val enrichedState = enrichKeyStateOnBubbleMain(
+                    baseState = state,
+                    bubbleData = bubbleData,
+                    appKey = appKey,
+                    taskKey = taskKey,
+                    taskId = selectedTask.taskId,
+                )
+
+                val verdict = enterGate.evaluatePinch(
+                    state = enrichedState,
+                    packageName = packageName,
+                    taskId = selectedTask.taskId,
+                    appKey = appKey,
+                    taskKey = taskKey,
+                    nowMs = nowMs,
+                )
+                if (verdict is GateVerdict.Reject) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch rejected [${verdict.code}]: ${verdict.reason} ($packageName, pending=${enrichedState.pendingTransitionCount}, selected=$selectedLabel)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+
+                enterGate.markInFlight(packageName, selectedTask.taskId, nowMs)
+                markedPkg = packageName
+                markedTaskId = selectedTask.taskId
+
+                // 主路径：convert-task（直接复用运行中任务并走真实 WM Shell 转场令牌）
+                val convertMethod = BubbleMethodSelector.selectConvertTaskMethod(
+                    collectMethods(controller.javaClass, "expandStackAndSelectBubble"),
+                )
+                val fallbackReason: String
+                if (convertMethod != null) {
+                    val convertTask = resolveConvertibleTask(controller, selectedTask)
+                    if (convertTask != null && convertMethod.parameterTypes[0].isAssignableFrom(convertTask.javaClass)) {
+                        val args = arrayOfNulls<Any?>(convertMethod.parameterCount)
+                        args[0] = convertTask
+                        convertMethod.invoke(controller, *args)
+                        schedulePostActionHealthCheck(controller)
+                        val signature = BubbleMethodSelector.formatMethodSignature(convertMethod)
+                        logger(
+                            Log.INFO,
+                            "${pointerCount}-finger pinch -> converted task [convert-task]: $packageName (taskId=${convertTask.taskId}, method=$signature, pending=${enrichedState.pendingTransitionCount}, selected=$selectedLabel)",
+                            null,
+                        )
+                        return@runOnBubbleMain
+                    }
+                    fallbackReason = "task-not-convertible"
+                } else {
+                    fallbackReason = "no-overload"
+                }
+
+                // 回退路径：intent-fallback（仅在无兼容重载或任务缺失 token/baseActivity 时使用）
+                val launchIntent = try {
+                    context.packageManager.getLaunchIntentForPackage(packageName)
+                } catch (t: Throwable) {
+                    logOnce("launch_intent_$packageName", "Resolve launch intent failed for $packageName: ${t.message}")
+                    null
+                }
+                if (launchIntent == null) {
+                    enterGate.clearInFlight(packageName, selectedTask.taskId)
+                    markedPkg = null
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger pinch ignored: no launcher activity ($packageName)",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
+                launchIntent.setPackage(packageName)
+                launchIntent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED,
+                )
 
                 val bubble = invokeGetOrCreateBubble(bubbleData, launchIntent)
                     ?: throw IllegalStateException("getOrCreateBubble returned null")
 
                 invokeExpandAppBubble(controller, bubble)
-                logger(android.util.Log.INFO, "${pointerCount}-finger pinch -> entered bubble: $packageName", null)
+                schedulePostActionHealthCheck(controller)
+                logger(
+                    Log.INFO,
+                    "${pointerCount}-finger pinch -> created bubble [intent-fallback:$fallbackReason]: $packageName (pending=${enrichedState.pendingTransitionCount}, selected=$selectedLabel)",
+                    null,
+                )
             } catch (t: Throwable) {
-                logger(android.util.Log.ERROR, "Enter bubble failed ($packageName): ${t.message}", t)
+                if (markedPkg != null) {
+                    enterGate.clearInFlight(markedPkg, markedTaskId)
+                }
+                logger(Log.ERROR, "Enter bubble failed: ${t.message}", t)
             }
         }
     }
@@ -128,37 +313,74 @@ internal class BubbleControllerBridge(
     fun exitBubbleToFullscreen(pointerCount: Int = 4) {
         val controller = controllerRef
         if (controller == null) {
-            logger(android.util.Log.WARN, "${pointerCount}-finger spread ignored: BubbleController not ready", null)
+            logger(Log.WARN, "${pointerCount}-finger spread ignored: BubbleController not ready", null)
             return
         }
 
         runOnBubbleMain(controller) {
             try {
-                val isEntered = getBooleanField(controller, "mIsEntered", defaultValue = false)
-                if (!isEntered) {
-                    logger(android.util.Log.INFO, "${pointerCount}-finger spread skipped: controller not entered", null)
-                    return@runOnBubbleMain
+                // 部分 Android 16/17 版本移除了 mIsEntered 字段，仅在字段存在时校验
+                val isEnteredField = findField(controller.javaClass, "mIsEntered")
+                if (isEnteredField != null) {
+                    val isEntered = runCatching { isEnteredField.getBoolean(controller) }.getOrDefault(false)
+                    if (!isEntered) {
+                        logger(Log.INFO, "${pointerCount}-finger spread skipped: controller not entered", null)
+                        return@runOnBubbleMain
+                    }
+                } else {
+                    logOnce("missing_mIsEntered", "BubbleController.mIsEntered not found; skipping check")
                 }
 
                 val bubbleData = getFieldValue(controller, "mBubbleData") ?: return@runOnBubbleMain
-                if (!isBubbleExpanded(controller, bubbleData)) {
-                    logger(android.util.Log.INFO, "${pointerCount}-finger spread skipped: no expanded bubble", null)
+                val state = readRuntimeStateOnBubbleMain(controller, bubbleData, SystemClock.elapsedRealtime())
+                val selectedLabel = state.selectedBubbleKey ?: "none"
+
+                val verdict = enterGate.evaluateSpread(state)
+                if (verdict is GateVerdict.Reject) {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger spread rejected [${verdict.code}]: ${verdict.reason} (pending=${state.pendingTransitionCount}, selected=$selectedLabel)",
+                        null,
+                    )
                     return@runOnBubbleMain
                 }
 
-                val selectedBubble = getFieldValue(bubbleData, "mSelectedBubble") ?: return@runOnBubbleMain
+                val selectedBubble = getFieldValue(bubbleData, "mSelectedBubble") ?: run {
+                    logger(
+                        Log.INFO,
+                        "${pointerCount}-finger spread skipped: mSelectedBubble is null (pending=${state.pendingTransitionCount})",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
                 val key = invokeNoArg(selectedBubble, "getKey") as? String ?: return@runOnBubbleMain
-                val bubble = invokeSingleArg(bubbleData, "getBubbleInStackWithKey", key) ?: return@runOnBubbleMain
+                val bubble = invokeSingleArg(bubbleData, "getBubbleInStackWithKey", key) ?: run {
+                    logger(
+                        Log.WARN,
+                        "${pointerCount}-finger spread skipped: selected bubble not in stack ($key, pending=${state.pendingTransitionCount})",
+                        null,
+                    )
+                    return@runOnBubbleMain
+                }
                 val taskView = invokeNoArg(bubble, "getTaskView")
                 if (taskView == null) {
-                    logger(android.util.Log.WARN, "${pointerCount}-finger spread skipped: taskView unavailable ($key)", null)
+                    logger(
+                        Log.WARN,
+                        "${pointerCount}-finger spread skipped: taskView unavailable ($key, pending=${state.pendingTransitionCount})",
+                        null,
+                    )
                     return@runOnBubbleMain
                 }
 
                 invokeNoArg(taskView, "moveToFullscreen")
-                logger(android.util.Log.INFO, "${pointerCount}-finger spread -> exited bubble to fullscreen ($key)", null)
+                schedulePostActionHealthCheck(controller)
+                logger(
+                    Log.INFO,
+                    "${pointerCount}-finger spread -> exited bubble to fullscreen ($key, pending=${state.pendingTransitionCount})",
+                    null,
+                )
             } catch (t: Throwable) {
-                logger(android.util.Log.ERROR, "Exit bubble failed: ${t.message}", t)
+                logger(Log.ERROR, "Exit bubble failed: ${t.message}", t)
             }
         }
     }
@@ -168,33 +390,284 @@ internal class BubbleControllerBridge(
         if (candidate.javaClass.name != BUBBLE_CONTROLLER_CLASS) return
         if (controllerRef !== candidate) {
             controllerRef = candidate
-            logger(android.util.Log.INFO, "BubbleController captured", null)
+            logger(Log.INFO, "BubbleController captured", null)
         }
     }
 
-    private fun isBubbleExpanded(controller: Any, bubbleData: Any): Boolean {
+    private fun schedulePostActionHealthCheck(controller: Any) {
+        pendingHealthCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        val check = Runnable {
+            if (controllerRef !== controller) return@Runnable
+            runOnBubbleMain(controller) {
+                runCatching {
+                    inspectQueueHealthOnBubbleMain(controller, SystemClock.elapsedRealtime())
+                }
+            }
+        }
+        pendingHealthCheckRunnable = check
+        mainHandler.postDelayed(check, POST_ACTION_HEALTH_CHECK_DELAY_MS)
+    }
+
+    private fun inspectQueueHealthOnBubbleMain(controller: Any, nowMs: Long): QueueHealthSnapshot {
+        val transitions = resolveTaskViewTransitions(controller) ?: run {
+            logOnce("missing_task_view_transitions", "TaskViewTransitions unavailable; queue gate degraded")
+            return queueHealthTracker.observe(pendingCount = 0, headObject = null, nowMs = nowMs)
+        }
+
+        val pendingField = findField(transitions.javaClass, "mPending")
+        if (pendingField != null) {
+            val pendingList = runCatching { pendingField.get(transitions) as? List<*> }
+                .onFailure { logOnce("read_mPending", "Read TaskViewTransitions.mPending failed: ${it.message}") }
+                .getOrNull()
+            if (pendingList != null) {
+                return queueHealthTracker.observe(
+                    pendingCount = pendingList.size,
+                    headObject = pendingList.firstOrNull(),
+                    nowMs = nowMs,
+                )
+            }
+        }
+
+        val hasPending = runCatching { invokeNoArg(transitions, "hasPending") as? Boolean }
+            .onFailure { logOnce("call_hasPending", "Call TaskViewTransitions.hasPending() failed: ${it.message}") }
+            .getOrNull()
+        if (hasPending != null) {
+            return queueHealthTracker.observe(
+                pendingCount = if (hasPending) 1 else 0,
+                headObject = null,
+                nowMs = nowMs,
+            )
+        }
+
+        logOnce("queue_probe_unavailable", "Neither mPending nor hasPending() accessible on TaskViewTransitions")
+        return queueHealthTracker.observe(pendingCount = 0, headObject = null, nowMs = nowMs)
+    }
+
+    private fun resolveTaskViewTransitions(controller: Any): Any? {
+        val bubbleTransitions = getFieldValue(controller, "mBubbleTransitions")
+        if (bubbleTransitions != null) {
+            getFieldValue(bubbleTransitions, "mTaskViewTransitions")?.let { return it }
+        }
+        return getFieldValue(controller, "mTaskViewTransitions")
+    }
+
+    private fun readRuntimeStateOnBubbleMain(
+        controller: Any,
+        bubbleData: Any,
+        nowMs: Long,
+    ): BubbleRuntimeState {
+        val queueHealth = inspectQueueHealthOnBubbleMain(controller, nowMs)
         val stackView = getFieldValue(controller, "mStackView")
-        if (stackView != null) {
-            return getBooleanField(stackView, "mIsExpanded", defaultValue = false)
+        val layerView = getFieldValue(controller, "mLayerView")
+
+        val stackExpanded = (stackView != null && getBooleanField(stackView, "mIsExpanded", false)) ||
+            (layerView != null && (invokeNoArgOrNull(layerView, "isExpanded") as? Boolean == true)) ||
+            (invokeNoArgOrNull(bubbleData, "isExpanded") as? Boolean == true) ||
+            (invokeNoArgOrNull(controller, "isStackExpanded") as? Boolean == true)
+
+        val expansionAnimating = stackView != null && (
+            getBooleanField(stackView, "mIsExpansionAnimating", false) ||
+                getBooleanField(stackView, "mIsBubbleSwitchAnimating", false)
+            )
+
+        val activeKeys = HashSet<String>()
+        val activePkgs = HashSet<String>()
+        val activeTaskIds = HashSet<Int>()
+        val pendingKeys = HashSet<String>()
+        val pendingPkgs = HashSet<String>()
+        var hasPreparing = false
+
+        val activeList = readBubbleList(bubbleData, "mBubbles", "getBubbles")
+        for (bubble in activeList) {
+            if (bubble == null) continue
+            collectBubbleMetadata(bubble, activeKeys, activePkgs, activeTaskIds)
+            if (hasPreparingTransition(bubble)) hasPreparing = true
         }
-        // BubbleBar 形态或 mStackView 为空时回退检查 BubbleData.isExpanded()
-        return runCatching {
-            invokeNoArg(bubbleData, "isExpanded") as? Boolean ?: false
-        }.getOrDefault(false)
+
+        val pendingMap = getFieldValue(bubbleData, "mPendingBubbles") as? Map<*, *>
+        if (pendingMap != null) {
+            for ((k, bubble) in pendingMap) {
+                (k as? String)?.let { pendingKeys.add(it) }
+                if (bubble != null) {
+                    collectBubbleMetadata(bubble, pendingKeys, pendingPkgs, null)
+                    if (hasPreparingTransition(bubble)) hasPreparing = true
+                }
+            }
+        }
+
+        val selectedBubble = getFieldValue(bubbleData, "mSelectedBubble")
+        val selectedKey = selectedBubble?.let { invokeNoArgOrNull(it, "getKey") as? String }
+        if (selectedBubble != null && hasPreparingTransition(selectedBubble)) {
+            hasPreparing = true
+        }
+
+        return BubbleRuntimeState(
+            pendingTransitionCount = queueHealth.pendingCount,
+            isStackExpanded = stackExpanded,
+            isExpansionAnimating = expansionAnimating,
+            hasPreparingTransition = hasPreparing,
+            activeStackKeys = activeKeys,
+            activeStackPackages = activePkgs,
+            activeStackTaskIds = activeTaskIds,
+            pendingBubbleKeys = pendingKeys,
+            pendingBubblePackages = pendingPkgs,
+            selectedBubbleKey = selectedKey,
+        )
     }
 
-    private fun isAppBubbleForPackage(candidate: Any?, packageName: String): Boolean {
-        if (candidate == null) return false
-        return runCatching {
-            val isApp = invokeNoArg(candidate, "isApp") as? Boolean ?: false
-            if (!isApp) return@runCatching false
-            val bubblePkg = invokeNoArg(candidate, "getPackageName") as? String
-            bubblePkg == packageName
-        }.getOrDefault(false)
+    private fun enrichKeyStateOnBubbleMain(
+        baseState: BubbleRuntimeState,
+        bubbleData: Any,
+        appKey: String,
+        taskKey: String,
+        taskId: Int,
+    ): BubbleRuntimeState {
+        val activeKeys = HashSet(baseState.activeStackKeys)
+        val activeTaskIds = HashSet(baseState.activeStackTaskIds)
+
+        // 只检查活跃栈，不调用 hasAnyBubbleWithKey（会误命中溢出区导致无法再次进入气泡）
+        if (invokeSingleArgOrNull(bubbleData, "hasBubbleInStackWithKey", appKey) as? Boolean == true) {
+            activeKeys.add(appKey)
+        }
+        if (invokeSingleArgOrNull(bubbleData, "hasBubbleInStackWithKey", taskKey) as? Boolean == true) {
+            activeKeys.add(taskKey)
+        }
+        if (taskId > 0 && invokeIntArgOrNull(bubbleData, "getBubbleInStackWithTaskId", taskId) != null) {
+            activeTaskIds.add(taskId)
+        }
+
+        return baseState.copy(
+            activeStackKeys = activeKeys,
+            activeStackTaskIds = activeTaskIds,
+        )
     }
 
-    private fun runOnBubbleMain(controller: Any, action: Runnable) {
-        try {
+    private fun collectBubbleMetadata(
+        bubble: Any,
+        keys: MutableSet<String>,
+        packages: MutableSet<String>,
+        taskIds: MutableSet<Int>?,
+    ) {
+        val key = invokeNoArgOrNull(bubble, "getKey") as? String
+        if (!key.isNullOrBlank()) keys.add(key)
+
+        if (isAppBubble(bubble, key)) {
+            val pkg = invokeNoArgOrNull(bubble, "getPackageName") as? String
+            if (!pkg.isNullOrBlank()) packages.add(pkg)
+        }
+
+        if (taskIds != null) {
+            val taskId = (invokeNoArgOrNull(bubble, "getTaskId") as? Int) ?: -1
+            if (taskId > 0) taskIds.add(taskId)
+        }
+    }
+
+    private fun isAppBubble(candidate: Any, knownKey: String?): Boolean {
+        val viaIsApp = runCatching { invokeNoArg(candidate, "isApp") as? Boolean }
+            .onFailure { logOnce("bubble_isApp", "Bubble.isApp() unavailable: ${it.message}") }
+            .getOrNull()
+        if (viaIsApp != null) return viaIsApp
+
+        val viaIsAppBubble = runCatching { invokeNoArg(candidate, "isAppBubble") as? Boolean }
+            .onFailure { logOnce("bubble_isAppBubble", "Bubble.isAppBubble() unavailable: ${it.message}") }
+            .getOrNull()
+        if (viaIsAppBubble != null) return viaIsAppBubble
+
+        val key = knownKey ?: invokeNoArgOrNull(candidate, "getKey") as? String
+        return key?.startsWith(KEY_APP_BUBBLE_PREFIX) == true
+    }
+
+    private fun hasPreparingTransition(bubble: Any): Boolean {
+        return runCatching { invokeNoArgOrNull(bubble, "getPreparingTransition") != null }
+            .getOrDefault(false)
+    }
+
+    private fun readBubbleList(bubbleData: Any, fieldName: String, getterName: String): List<*> {
+        val fromField = getFieldValue(bubbleData, fieldName) as? List<*>
+        if (fromField != null) return fromField
+        return (invokeNoArgOrNull(bubbleData, getterName) as? List<*>) ?: emptyList<Any>()
+    }
+
+    private fun toCandidate(index: Int, task: ActivityManager.RunningTaskInfo): ForegroundTaskCandidate {
+        val pkg = task.topActivity?.packageName ?: task.baseActivity?.packageName
+        val windowingMode = invokeNoArgOrNull(task, "getWindowingMode") as? Int
+        val activityType = (invokeNoArgOrNull(task, "getActivityType") as? Int)
+            ?: getIntFieldOrNull(task, "topActivityType")
+        val isVisible = runCatching { task.isVisible }
+            .getOrElse { getBooleanField(task, "isVisible", true) }
+        val isAppBubble = getBooleanField(task, "isAppBubble", false)
+        val displayId = getIntFieldOrNull(task, "displayId") ?: 0
+        return ForegroundTaskCandidate(
+            index = index,
+            taskId = task.taskId,
+            packageName = pkg,
+            windowingMode = windowingMode,
+            activityType = activityType,
+            isVisible = isVisible,
+            isAppBubble = isAppBubble,
+            displayId = displayId,
+        )
+    }
+
+    private fun resolveConvertibleTask(
+        controller: Any,
+        fallbackTask: ActivityManager.RunningTaskInfo,
+    ): ActivityManager.RunningTaskInfo? {
+        // 优先从 WM Shell 的 mTaskOrganizer 读取权威 RunningTaskInfo（含完整的 token/baseActivity）
+        val organizer = getFieldValue(controller, "mTaskOrganizer")
+        if (organizer != null && fallbackTask.taskId > 0) {
+            val fromOrganizer = invokeIntArgOrNull(
+                organizer,
+                "getRunningTaskInfo",
+                fallbackTask.taskId,
+            ) as? ActivityManager.RunningTaskInfo
+            if (fromOrganizer != null && isConvertibleTask(fromOrganizer)) {
+                return fromOrganizer
+            }
+        }
+        return if (isConvertibleTask(fallbackTask)) fallbackTask else null
+    }
+
+    private fun isConvertibleTask(task: ActivityManager.RunningTaskInfo): Boolean {
+        return task.taskId > 0 &&
+            task.baseActivity != null &&
+            getFieldValue(task, "token") != null
+    }
+
+    private fun resolveAppBubbleKey(packageName: String): String {
+        val user = Process.myUserHandle()
+        val fallback = "${KEY_APP_BUBBLE_PREFIX}${user.hashCode()}:$packageName"
+        return runCatching {
+            val bubbleClass = classLoader.loadClass(BUBBLE_CLASS)
+            val method = bubbleClass.declaredMethods.firstOrNull { m ->
+                m.name == "getAppBubbleKeyForApp" &&
+                    m.parameterCount == 2 &&
+                    m.parameterTypes[0] == String::class.java &&
+                    m.parameterTypes[1].isInstance(user)
+            }?.apply { isAccessible = true }
+            (method?.invoke(null, packageName, user) as? String) ?: fallback
+        }.onFailure {
+            logOnce("key_for_app", "Bubble.getAppBubbleKeyForApp unavailable: ${it.message}")
+        }.getOrDefault(fallback)
+    }
+
+    private fun resolveTaskBubbleKey(task: ActivityManager.RunningTaskInfo): String {
+        val fallback = "${KEY_APP_BUBBLE_PREFIX}${task.taskId}"
+        return runCatching {
+            val bubbleClass = classLoader.loadClass(BUBBLE_CLASS)
+            val method = bubbleClass.declaredMethods.firstOrNull { m ->
+                m.name == "getAppBubbleKeyForTask" &&
+                    m.parameterCount == 1 &&
+                    m.parameterTypes[0].isAssignableFrom(task.javaClass)
+            }?.apply { isAccessible = true }
+            (method?.invoke(null, task) as? String) ?: fallback
+        }.onFailure {
+            logOnce("key_for_task", "Bubble.getAppBubbleKeyForTask unavailable: ${it.message}")
+        }.getOrDefault(fallback)
+    }
+
+    private fun runOnBubbleMain(controller: Any, action: Runnable): Boolean {
+        return try {
             val mainExecutor = getFieldValue(controller, "mMainExecutor")
                 ?: throw IllegalStateException("mMainExecutor is null")
             if (mainExecutor is Executor) {
@@ -202,8 +675,10 @@ internal class BubbleControllerBridge(
             } else {
                 invokeSingleArg(mainExecutor, "execute", action)
             }
+            true
         } catch (t: Throwable) {
-            logger(android.util.Log.ERROR, "Dispatch to wmshell.main failed: ${t.message}", t)
+            logger(Log.ERROR, "Dispatch to wmshell.main failed: ${t.message}", t)
+            false
         }
     }
 
@@ -240,6 +715,11 @@ internal class BubbleControllerBridge(
         return method.invoke(target)
     }
 
+    private fun invokeNoArgOrNull(target: Any, name: String): Any? {
+        val method = findMethod(target.javaClass, name) { it.parameterCount == 0 } ?: return null
+        return runCatching { method.invoke(target) }.getOrNull()
+    }
+
     private fun invokeSingleArg(target: Any, name: String, arg: Any): Any? {
         val method = findMethod(target.javaClass, name) { m ->
             m.parameterCount == 1 && m.parameterTypes[0].isAssignableFrom(arg.javaClass)
@@ -247,9 +727,29 @@ internal class BubbleControllerBridge(
         return method.invoke(target, arg)
     }
 
+    private fun invokeSingleArgOrNull(target: Any, name: String, arg: Any): Any? {
+        val method = findMethod(target.javaClass, name) { m ->
+            m.parameterCount == 1 && m.parameterTypes[0].isAssignableFrom(arg.javaClass)
+        } ?: return null
+        return runCatching { method.invoke(target, arg) }.getOrNull()
+    }
+
+    private fun invokeIntArgOrNull(target: Any, name: String, arg: Int): Any? {
+        val method = findMethod(target.javaClass, name) { m ->
+            m.parameterCount == 1 &&
+                (m.parameterTypes[0] == Int::class.javaPrimitiveType || m.parameterTypes[0] == Int::class.javaObjectType)
+        } ?: return null
+        return runCatching { method.invoke(target, arg) }.getOrNull()
+    }
+
     private fun getFieldValue(target: Any, fieldName: String): Any? {
         val field = findField(target.javaClass, fieldName) ?: return null
-        return field.get(target)
+        return runCatching { field.get(target) }.getOrNull()
+    }
+
+    private fun getIntFieldOrNull(target: Any, fieldName: String): Int? {
+        val field = findField(target.javaClass, fieldName) ?: return null
+        return runCatching { field.getInt(target) }.getOrNull()
     }
 
     private fun getBooleanField(target: Any, fieldName: String, defaultValue: Boolean): Boolean {
@@ -296,10 +796,19 @@ internal class BubbleControllerBridge(
         return result
     }
 
+    private fun logOnce(key: String, message: String) {
+        if (loggedReflectionFailures.add(key)) {
+            logger(Log.WARN, message, null)
+        }
+    }
+
     private companion object {
+        const val BUBBLE_CLASS = "com.android.wm.shell.bubbles.Bubble"
         const val BUBBLE_CONTROLLER_CLASS = "com.android.wm.shell.bubbles.BubbleController"
         const val BUBBLE_FACTORY_CLASS =
             "com.android.wm.shell.dagger.BubbleModule_ProvideBubbleControllerFactory"
+        const val KEY_APP_BUBBLE_PREFIX = "key_app_bubble:"
+        const val POST_ACTION_HEALTH_CHECK_DELAY_MS = 1_000L
         val FALLBACK_CAPTURE_METHODS = listOf("onConfigurationChanged", "onThemeChanged", "onUserChanged")
     }
 }

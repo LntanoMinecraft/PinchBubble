@@ -19,6 +19,9 @@
     <string name="status_chip_monitor_wait">Input Pending</string>
     <string name="status_chip_config_ok">Config Synced</string>
     <string name="status_chip_config_wait">Config Unsynced</string>
+    <string name="status_queue_stuck_badge">Queue Stuck</string>
+    <string name="status_queue_stuck_title">Bubble queue appears stuck</string>
+    <string name="status_queue_stuck_desc">%1$d bubble transition(s) have been stalled for %2$d s. Bubbles may stop opening; tap Restart System UI below to recover.</string>
     <string name="status_home_package">Built-in excluded launcher: %1$s</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_request_scope">Request Scope</string>

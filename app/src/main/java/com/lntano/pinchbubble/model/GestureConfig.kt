@@ -47,7 +47,7 @@ data class GestureConfig(
         const val THRESHOLD_STEP_DP = 5
 
         const val GESTURE_TIMEOUT_MS = 4_000L
-        const val TRIGGER_COOLDOWN_MS = 600L
+        const val TRIGGER_COOLDOWN_MS = 1_500L
         const val MAX_LOG_ENTRIES = 30
 
         const val ACTION_STATUS_PING = "com.lntano.pinchbubble.action.STATUS_PING"
@@ -59,6 +59,9 @@ data class GestureConfig(
         const val EXTRA_INSTALL_MS = "install_ms"
         const val EXTRA_HOME_PACKAGE = "home_package"
         const val EXTRA_LOGS = "logs"
+        const val EXTRA_PENDING_TRANSITIONS = "pending_transitions"
+        const val EXTRA_QUEUE_STUCK = "queue_stuck"
+        const val EXTRA_QUEUE_BUSY_MS = "queue_busy_ms"
 
         fun parseExcludedPackages(raw: String?): Set<String> {
             if (raw.isNullOrBlank()) return emptySet()

@@ -454,19 +454,22 @@ private fun StatusCard(
     onRestartSystemUiClick: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val isFullyActive = serviceStatus.connected && probe.responded && probe.monitorReady
+    val isFullyActive = serviceStatus.connected && probe.responded && probe.monitorReady && !probe.queueStuck
     val badgeText = when {
         !serviceStatus.connected -> stringResource(R.string.status_inactive)
         !serviceStatus.systemUiInScope -> stringResource(R.string.status_scope_missing)
         !probe.responded -> stringResource(R.string.status_not_hooked)
+        probe.queueStuck -> stringResource(R.string.status_queue_stuck_badge)
         else -> stringResource(R.string.status_active)
     }
     val badgeBg = when {
+        probe.responded && probe.queueStuck -> scheme.errorContainer
         isFullyActive -> scheme.primaryContainer
         serviceStatus.connected -> scheme.tertiaryContainer
         else -> scheme.surfaceContainerHighest
     }
     val badgeFg = when {
+        probe.responded && probe.queueStuck -> scheme.onErrorContainer
         isFullyActive -> scheme.onPrimaryContainer
         serviceStatus.connected -> scheme.onTertiaryContainer
         else -> scheme.onSurfaceVariant
@@ -578,6 +581,44 @@ private fun StatusCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = probe.responded && probe.queueStuck,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                val stalledSeconds = (probe.queueBusyMs / 1_000L).coerceAtLeast(1L)
+                val pendingCount = probe.pendingTransitions.coerceAtLeast(1)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.errorContainer,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.status_queue_stuck_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = scheme.onErrorContainer,
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.status_queue_stuck_desc,
+                                pendingCount,
+                                stalledSeconds,
+                            ),
+                            style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                            color = scheme.onErrorContainer,
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))

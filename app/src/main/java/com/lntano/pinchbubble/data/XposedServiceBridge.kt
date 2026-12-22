@@ -37,6 +37,9 @@ data class SystemUiProbeResult(
     val installMs: Long = 0L,
     val homePackage: String = "",
     val logs: List<String> = emptyList(),
+    val pendingTransitions: Int = -1,
+    val queueStuck: Boolean = false,
+    val queueBusyMs: Long = 0L,
 )
 
 /**
@@ -188,6 +191,9 @@ object XposedServiceBridge {
                             installMs = extras.getLong(GestureConfig.EXTRA_INSTALL_MS, 0L),
                             homePackage = extras.getString(GestureConfig.EXTRA_HOME_PACKAGE).orEmpty(),
                             logs = extras.getStringArrayList(GestureConfig.EXTRA_LOGS).orEmpty(),
+                            pendingTransitions = extras.getInt(GestureConfig.EXTRA_PENDING_TRANSITIONS, -1),
+                            queueStuck = extras.getBoolean(GestureConfig.EXTRA_QUEUE_STUCK, false),
+                            queueBusyMs = extras.getLong(GestureConfig.EXTRA_QUEUE_BUSY_MS, 0L),
                         ),
                     )
                 }
