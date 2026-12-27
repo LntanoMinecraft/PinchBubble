@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.sp
 import com.lntano.pinchbubble.BuildConfig
 import com.lntano.pinchbubble.R
 import com.lntano.pinchbubble.data.AppLanguage
-import com.lntano.pinchbubble.data.InstalledAppEntry
 import com.lntano.pinchbubble.data.RestartResult
 import com.lntano.pinchbubble.data.ServiceStatus
 import com.lntano.pinchbubble.data.SystemUiProbeResult
@@ -81,6 +80,7 @@ import com.lntano.pinchbubble.data.ThemeMode
 import com.lntano.pinchbubble.data.UiAppearance
 import com.lntano.pinchbubble.data.UiPreferences
 import com.lntano.pinchbubble.data.XposedServiceBridge
+import com.lntano.pinchbubble.model.FilterMode
 import com.lntano.pinchbubble.model.GestureConfig
 import com.lntano.pinchbubble.ui.theme.BuiltInPalettes
 import com.lntano.pinchbubble.ui.theme.tabularNumbers
@@ -96,7 +96,10 @@ private val ExpressiveSpring = spring<Float>(
 @Composable
 fun MainScreen(
     appearance: UiAppearance,
+    config: GestureConfig,
+    onConfigChange: (GestureConfig) -> Boolean,
     onAppearanceChange: (UiAppearance) -> Unit,
+    onOpenAppFilter: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -105,14 +108,13 @@ fun MainScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val serviceStatus by XposedServiceBridge.status.collectAsState()
-    var config by remember { mutableStateOf(GestureConfig()) }
-    var thresholdDraft by remember { mutableFloatStateOf(GestureConfig.DEFAULT_THRESHOLD_DP.toFloat()) }
+    var thresholdDraft by remember(config.thresholdDp) {
+        mutableFloatStateOf(config.thresholdDp.toFloat())
+    }
     var probe by remember { mutableStateOf(SystemUiProbeResult()) }
     var probing by remember { mutableStateOf(false) }
     var restartingSystemUi by remember { mutableStateOf(false) }
     var restartDialogOpen by remember { mutableStateOf(false) }
-    var excludedSheetOpen by remember { mutableStateOf(false) }
-    var installedApps by remember { mutableStateOf<List<InstalledAppEntry>?>(null) }
     var currentLanguage by remember { mutableStateOf(UiPreferences.readLanguage(context)) }
     val localHomePackage = remember(context) { UiPreferences.resolveDefaultLauncherPackage(context).orEmpty() }
 
@@ -136,7 +138,6 @@ fun MainScreen(
         XposedServiceBridge.refreshServiceStatus()
         if (XposedServiceBridge.status.value.connected) {
             val loaded = XposedServiceBridge.readConfig(context)
-            config = loaded
             thresholdDraft = loaded.thresholdDp.toFloat()
         }
         if (probing) return
@@ -179,9 +180,8 @@ fun MainScreen(
 
     fun persistConfig(updated: GestureConfig) {
         val clean = updated.sanitized()
-        config = clean
         thresholdDraft = clean.thresholdDp.toFloat()
-        val saved = XposedServiceBridge.writeConfig(context, clean)
+        val saved = onConfigChange(clean)
         if (!saved) {
             showNotice(msgPrefsUnavailable)
         }
@@ -190,16 +190,9 @@ fun MainScreen(
     LaunchedEffect(serviceStatus.connected) {
         if (serviceStatus.connected) {
             val loaded = XposedServiceBridge.readConfig(context)
-            config = loaded
             thresholdDraft = loaded.thresholdDp.toFloat()
         }
         probe = XposedServiceBridge.probeSystemUi(context)
-    }
-
-    LaunchedEffect(excludedSheetOpen) {
-        if (excludedSheetOpen && installedApps == null) {
-            installedApps = UiPreferences.loadLaunchableApps(context)
-        }
     }
 
     Scaffold(
@@ -297,19 +290,20 @@ fun MainScreen(
                 )
             }
 
-            // 3. 防误触与排除列表卡
+            // 3. 防误触与分应用控制卡
             item(key = "guard_title") {
                 SectionLabel(stringResource(R.string.guard_section_title))
             }
             item(key = "guard_card") {
                 GuardExclusionCard(
                     ignoreOnKeyguard = config.ignoreOnKeyguard,
-                    excludedCount = config.excludedPackages.size,
+                    filterMode = config.filterMode,
+                    activeCount = config.activeFilterPackages.size,
                     controlsEnabled = serviceStatus.connected,
                     onIgnoreKeyguardChange = {
                         persistConfig(config.copy(ignoreOnKeyguard = it))
                     },
-                    onOpenExcludedApps = { excludedSheetOpen = true },
+                    onOpenAppFilter = onOpenAppFilter,
                 )
             }
 
@@ -371,21 +365,6 @@ fun MainScreen(
                 )
             }
         }
-    }
-
-    if (excludedSheetOpen) {
-        ExcludedAppsSheet(
-            installedApps = installedApps,
-            excludedPackages = config.excludedPackages,
-            onTogglePackage = { pkg, add ->
-                val next = if (add) config.excludedPackages + pkg else config.excludedPackages - pkg
-                persistConfig(config.copy(excludedPackages = next))
-            },
-            onAddManualPackage = { pkg ->
-                persistConfig(config.copy(excludedPackages = config.excludedPackages + pkg))
-            },
-            onDismiss = { excludedSheetOpen = false },
-        )
     }
 
     if (restartDialogOpen) {
@@ -835,12 +814,26 @@ private fun GestureControlCard(
 @Composable
 private fun GuardExclusionCard(
     ignoreOnKeyguard: Boolean,
-    excludedCount: Int,
+    filterMode: FilterMode,
+    activeCount: Int,
     controlsEnabled: Boolean,
     onIgnoreKeyguardChange: (Boolean) -> Unit,
-    onOpenExcludedApps: () -> Unit,
+    onOpenAppFilter: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val summaryText = when (filterMode) {
+        FilterMode.BLACKLIST -> if (activeCount == 0) {
+            stringResource(R.string.guard_app_filter_summary_blacklist_empty)
+        } else {
+            stringResource(R.string.guard_app_filter_summary_blacklist_count, activeCount)
+        }
+
+        FilterMode.WHITELIST -> if (activeCount == 0) {
+            stringResource(R.string.guard_app_filter_summary_whitelist_empty)
+        } else {
+            stringResource(R.string.guard_app_filter_summary_whitelist_count, activeCount)
+        }
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -863,39 +856,45 @@ private fun GuardExclusionCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onOpenExcludedApps)
+                    .clickable(role = Role.Button, onClick = onOpenAppFilter)
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.guard_excluded_title),
+                        text = stringResource(R.string.guard_app_filter_title),
                         style = MaterialTheme.typography.titleMedium,
                         color = scheme.onSurface,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = if (excludedCount == 0) {
-                            stringResource(R.string.guard_excluded_summary_empty)
-                        } else {
-                            stringResource(R.string.guard_excluded_summary_count, excludedCount)
-                        },
+                        text = summaryText,
                         style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                if (excludedCount > 0) {
+                if (activeCount > 0 || filterMode == FilterMode.WHITELIST) {
                     Spacer(Modifier.width(8.dp))
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(scheme.secondaryContainer)
+                            .background(
+                                if (filterMode == FilterMode.WHITELIST) {
+                                    scheme.primaryContainer
+                                } else {
+                                    scheme.secondaryContainer
+                                },
+                            )
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.excluded_badge_count, excludedCount),
+                            text = stringResource(R.string.excluded_badge_count, activeCount),
                             style = MaterialTheme.typography.labelMedium.tabularNumbers(),
-                            color = scheme.onSecondaryContainer,
+                            color = if (filterMode == FilterMode.WHITELIST) {
+                                scheme.onPrimaryContainer
+                            } else {
+                                scheme.onSecondaryContainer
+                            },
                         )
                     }
                 }

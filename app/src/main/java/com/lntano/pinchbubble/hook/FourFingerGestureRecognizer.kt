@@ -12,6 +12,7 @@ enum class GestureAction {
 
 enum class TouchPhase {
     DOWN_OR_POINTER_DOWN,
+    POINTER_UP,
     MOVE,
     UP_OR_CANCEL,
 }
@@ -22,9 +23,22 @@ data class PointerPoint(
 )
 
 /**
+ * 第 3 指（或合帧直达 4 指）落下时的一次性门控判定结果。
+ */
+data class GestureGateDecision(
+    val allowPinch: Boolean,
+    val allowSpread: Boolean,
+) {
+    val isCompletelyIgnored: Boolean
+        get() = !allowPinch && !allowSpread
+}
+
+/**
  * 三指 / 四指收拢与张开手势识别状态机。
  * 热路径采用纯基本类型计算，120Hz 高频触摸回调零对象分配、零磁盘与 IPC IO。
- * 当 4 指依次落屏（3 -> 4）且尚未触发时，平滑重锚定至 4 指起点半径。
+ * 当首次达到 3/4 指时仅触发一次 evaluateGate；若被忽略则保持 gestureIgnored 直至全部手指抬起或取消，
+ * 期间绝不重复查询前台任务、不触发震动，也绝不调用 pilferPointers()。
+ * 当 4 指依次落屏（3 -> 4）且尚未触发时，平滑重锚定至 4 指起点半径并沿用同一次判定。
  */
 class FourFingerGestureRecognizer(
     private val timeoutMs: Long = GestureConfig.GESTURE_TIMEOUT_MS,
@@ -37,10 +51,24 @@ class FourFingerGestureRecognizer(
     private var trackedPointerCount: Int = 0
     private var lastTriggerTimeMs: Long = Long.MIN_VALUE
 
+    // 整段触摸生命周期状态，仅在 ACTION_UP / ACTION_CANCEL 复位
+    private var gestureIgnored: Boolean = false
+    private var gestureEvaluated: Boolean = false
+    private var allowPinchForGesture: Boolean = true
+    private var allowSpreadForGesture: Boolean = true
+
     var lastTriggeredPointerCount: Int = 0
         private set
 
     fun reset() {
+        resetTrackingOnly()
+        gestureIgnored = false
+        gestureEvaluated = false
+        allowPinchForGesture = true
+        allowSpreadForGesture = true
+    }
+
+    private fun resetTrackingOnly() {
         tracking = false
         triggered = false
         startTimeMs = 0L
@@ -49,40 +77,51 @@ class FourFingerGestureRecognizer(
     }
 
     /**
-     * Android 触摸热路径入口：非 3/4 指事件直接短路返回，零临时对象分配。
+     * Android 触摸热路径入口：非 3/4 指事件或已忽略手势直接短路返回，零临时对象分配。
      */
     fun onMotionEvent(
         event: MotionEvent,
         density: Float,
         config: GestureConfig,
+        evaluateGate: (() -> GestureGateDecision)? = null,
     ): GestureAction? {
         val action = event.actionMasked
         val pointerCount = event.pointerCount
 
         return when (action) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                reset()
+                null
+            }
+
+            // 单指抬起但仍有手指在屏幕上：若整段手势已被忽略则持续忽略直至最后手指抬起
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (gestureIgnored) return null
+                resetTrackingOnly()
+                null
+            }
+
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (gestureIgnored) return null
                 if (!triggered &&
                     isSupportedPointerCount(pointerCount) &&
                     event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
                     isGestureConfigured(config)
                 ) {
+                    if (!ensureGestureEvaluated(evaluateGate)) {
+                        return null
+                    }
                     startTracking(event.eventTime, averageRadius(event), pointerCount)
                 } else if (!triggered) {
-                    reset()
+                    resetTrackingOnly()
                 }
                 null
             }
 
-            // 任意手指抬起或取消均直接复位，避免 4 指抬手 4->3 误触发
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                reset()
-                null
-            }
-
             MotionEvent.ACTION_MOVE -> {
-                if (!tracking) return null
+                if (gestureIgnored || !tracking) return null
                 if (pointerCount != trackedPointerCount) {
-                    reset()
+                    resetTrackingOnly()
                     return null
                 }
                 if (triggered) return null
@@ -108,32 +147,43 @@ class FourFingerGestureRecognizer(
         pointers: List<PointerPoint>,
         density: Float,
         config: GestureConfig,
+        evaluateGate: (() -> GestureGateDecision)? = null,
     ): GestureAction? {
         val pointerCount = pointers.size
 
         return when (phase) {
-            TouchPhase.DOWN_OR_POINTER_DOWN -> {
-                if (!triggered &&
-                    isSupportedPointerCount(pointerCount) &&
-                    isTouchscreen &&
-                    isGestureConfigured(config)
-                ) {
-                    startTracking(eventTimeMs, averageRadius(pointers), pointerCount)
-                } else if (!triggered) {
-                    reset()
-                }
-                null
-            }
-
             TouchPhase.UP_OR_CANCEL -> {
                 reset()
                 null
             }
 
+            TouchPhase.POINTER_UP -> {
+                if (gestureIgnored) return null
+                resetTrackingOnly()
+                null
+            }
+
+            TouchPhase.DOWN_OR_POINTER_DOWN -> {
+                if (gestureIgnored) return null
+                if (!triggered &&
+                    isSupportedPointerCount(pointerCount) &&
+                    isTouchscreen &&
+                    isGestureConfigured(config)
+                ) {
+                    if (!ensureGestureEvaluated(evaluateGate)) {
+                        return null
+                    }
+                    startTracking(eventTimeMs, averageRadius(pointers), pointerCount)
+                } else if (!triggered) {
+                    resetTrackingOnly()
+                }
+                null
+            }
+
             TouchPhase.MOVE -> {
-                if (!tracking) return null
+                if (gestureIgnored || !tracking) return null
                 if (pointerCount != trackedPointerCount) {
-                    reset()
+                    resetTrackingOnly()
                     return null
                 }
                 if (triggered) return null
@@ -145,6 +195,25 @@ class FourFingerGestureRecognizer(
                 )
             }
         }
+    }
+
+    private fun ensureGestureEvaluated(evaluateGate: (() -> GestureGateDecision)?): Boolean {
+        if (gestureEvaluated) return !gestureIgnored
+        gestureEvaluated = true
+        if (evaluateGate == null) {
+            allowPinchForGesture = true
+            allowSpreadForGesture = true
+            return true
+        }
+        val decision = evaluateGate()
+        allowPinchForGesture = decision.allowPinch
+        allowSpreadForGesture = decision.allowSpread
+        if (decision.isCompletelyIgnored) {
+            gestureIgnored = true
+            resetTrackingOnly()
+            return false
+        }
+        return true
     }
 
     fun averageRadius(pointers: List<PointerPoint>): Float {
@@ -208,11 +277,11 @@ class FourFingerGestureRecognizer(
         config: GestureConfig,
     ): GestureAction? {
         if (!config.enabled) {
-            reset()
+            resetTrackingOnly()
             return null
         }
         if (eventTimeMs - startTimeMs > timeoutMs) {
-            reset()
+            resetTrackingOnly()
             return null
         }
         val thresholdDp = config.thresholdDp.coerceIn(
@@ -223,8 +292,12 @@ class FourFingerGestureRecognizer(
         val deltaPx = currentRadiusPx - startRadiusPx
 
         val candidate = when {
-            deltaPx >= thresholdPx && config.spreadToExit -> GestureAction.SPREAD_EXIT_BUBBLE
-            deltaPx <= -thresholdPx && config.pinchToEnter -> GestureAction.PINCH_ENTER_BUBBLE
+            deltaPx >= thresholdPx && config.spreadToExit && allowSpreadForGesture ->
+                GestureAction.SPREAD_EXIT_BUBBLE
+
+            deltaPx <= -thresholdPx && config.pinchToEnter && allowPinchForGesture ->
+                GestureAction.PINCH_ENTER_BUBBLE
+
             else -> return null
         }
 

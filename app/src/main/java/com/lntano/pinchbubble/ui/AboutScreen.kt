@@ -54,12 +54,16 @@ fun AboutScreen(
     val scheme = MaterialTheme.colorScheme
     val appIcon = remember(context) { loadSelfAppIcon(context) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(scheme.surface)
-            .statusBarsPadding(),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = scheme.surface,
+        contentColor = scheme.onSurface,
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+        ) {
         // 顶部简洁返回栏
         Row(
             modifier = Modifier
@@ -175,6 +179,7 @@ fun AboutScreen(
                     },
                 )
             }
+        }
         }
     }
 }

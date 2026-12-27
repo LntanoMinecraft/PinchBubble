@@ -215,8 +215,10 @@ internal class SystemUiBubbleHook(
             recordLog(
                 Log.INFO,
                 "RemotePreferences synced (enabled=${configSnapshot.enabled}, " +
+                    "mode=${configSnapshot.filterMode.storageValue}, " +
                     "threshold=${configSnapshot.thresholdDp}dp, " +
-                    "excluded=${configSnapshot.excludedPackages.size})",
+                    "blacklist=${configSnapshot.blacklistPackages.size}, " +
+                    "whitelist=${configSnapshot.whitelistPackages.size})",
                 null,
             )
         } catch (t: Throwable) {
@@ -226,7 +228,8 @@ internal class SystemUiBubbleHook(
     }
 
     private fun reloadConfigFrom(prefs: SharedPreferences) {
-        val next = GestureConfig(
+        val hasBlacklistKey = prefs.contains(GestureConfig.KEY_BLACKLIST_PACKAGES)
+        val next = GestureConfig.fromRaw(
             enabled = prefs.getBoolean(GestureConfig.KEY_ENABLED, true),
             pinchToEnter = prefs.getBoolean(GestureConfig.KEY_PINCH_TO_ENTER, true),
             spreadToExit = prefs.getBoolean(GestureConfig.KEY_SPREAD_TO_EXIT, true),
@@ -235,10 +238,20 @@ internal class SystemUiBubbleHook(
                 GestureConfig.DEFAULT_THRESHOLD_DP,
             ),
             ignoreOnKeyguard = prefs.getBoolean(GestureConfig.KEY_IGNORE_KEYGUARD, true),
-            excludedPackages = GestureConfig.parseExcludedPackages(
-                prefs.getString(GestureConfig.KEY_EXCLUDED_PACKAGES, null),
-            ),
-        ).sanitized()
+            filterModeRaw = prefs.getString(GestureConfig.KEY_FILTER_MODE, null),
+            hasBlacklistKey = hasBlacklistKey,
+            blacklistRaw = if (hasBlacklistKey) {
+                prefs.getStringSet(GestureConfig.KEY_BLACKLIST_PACKAGES, null)
+            } else {
+                null
+            },
+            whitelistRaw = prefs.getStringSet(GestureConfig.KEY_WHITELIST_PACKAGES, null),
+            legacyExcludedRaw = if (hasBlacklistKey) {
+                null
+            } else {
+                prefs.getString(GestureConfig.KEY_EXCLUDED_PACKAGES, null)
+            },
+        )
         configSnapshot = next
     }
 
@@ -302,7 +315,9 @@ internal class SystemUiBubbleHook(
         val context = appContextRef ?: return
         val config = configSnapshot
         val density = context.resources.displayMetrics.density
-        val triggeredAction = recognizer.onMotionEvent(event, density, config) ?: return
+        val triggeredAction = recognizer.onMotionEvent(event, density, config) {
+            evaluateGestureGate(context, config)
+        } ?: return
 
         if (config.ignoreOnKeyguard && isKeyguardLocked(context)) {
             recordLog(Log.INFO, "Gesture ignored: keyguard locked", null)
@@ -314,6 +329,33 @@ internal class SystemUiBubbleHook(
             GestureAction.PINCH_ENTER_BUBBLE -> handlePinchEnterBubble(context, config, pointerCount)
             GestureAction.SPREAD_EXIT_BUBBLE -> controllerBridge.exitBubbleToFullscreen(pointerCount)
         }
+    }
+
+    /**
+     * 仅在首次达到 3/4 指（ACTION_POINTER_DOWN）时执行一次判定；
+     * 锁屏或命中小窗禁用规则时返回 ignore，直至全部手指抬起/取消，避免打游戏误触与掉帧。
+     */
+    private fun evaluateGestureGate(context: Context, config: GestureConfig): GestureGateDecision {
+        if (config.ignoreOnKeyguard && isKeyguardLocked(context)) {
+            return GestureGateDecision(allowPinch = false, allowSpread = false)
+        }
+        val expandedState = controllerBridge.isStackExpandedSnapshot()
+        if (expandedState == true && !config.pinchToEnter) {
+            return GestureGateDecision(allowPinch = false, allowSpread = config.spreadToExit)
+        }
+        val homePkg = homePackageRef ?: resolveHomePackage(context).also { homePackageRef = it }
+        val foreground = if (!config.pinchToEnter || expandedState == true) {
+            ForegroundLookupResult.Unavailable
+        } else {
+            val runningTasks = resolveTopRunningTasks(context)
+            controllerBridge.resolveForegroundForGate(runningTasks, homePkg)
+        }
+        return GestureGateEvaluator.evaluate(
+            config = config,
+            isStackExpanded = expandedState,
+            foreground = foreground,
+            homePackage = homePkg,
+        )
     }
 
     private fun handlePinchEnterBubble(context: Context, config: GestureConfig, pointerCount: Int) {

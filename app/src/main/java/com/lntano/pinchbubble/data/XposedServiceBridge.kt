@@ -55,6 +55,9 @@ object XposedServiceBridge {
     private val _status = MutableStateFlow(ServiceStatus())
     val status: StateFlow<ServiceStatus> = _status.asStateFlow()
 
+    private val _config = MutableStateFlow(GestureConfig())
+    val config: StateFlow<GestureConfig> = _config.asStateFlow()
+
     fun ensureRegistered() {
         if (!listenerRegistered.compareAndSet(false, true)) return
         try {
@@ -105,9 +108,10 @@ object XposedServiceBridge {
     }
 
     fun readConfig(context: Context): GestureConfig {
-        val prefs = remotePreferencesOrNull(context) ?: return GestureConfig()
+        val prefs = remotePreferencesOrNull(context) ?: return _config.value
         return try {
-            GestureConfig(
+            val hasBlacklistKey = prefs.contains(GestureConfig.KEY_BLACKLIST_PACKAGES)
+            val loaded = GestureConfig.fromRaw(
                 enabled = prefs.getBoolean(GestureConfig.KEY_ENABLED, true),
                 pinchToEnter = prefs.getBoolean(GestureConfig.KEY_PINCH_TO_ENTER, true),
                 spreadToExit = prefs.getBoolean(GestureConfig.KEY_SPREAD_TO_EXIT, true),
@@ -116,18 +120,31 @@ object XposedServiceBridge {
                     GestureConfig.DEFAULT_THRESHOLD_DP,
                 ),
                 ignoreOnKeyguard = prefs.getBoolean(GestureConfig.KEY_IGNORE_KEYGUARD, true),
-                excludedPackages = GestureConfig.parseExcludedPackages(
-                    prefs.getString(GestureConfig.KEY_EXCLUDED_PACKAGES, null),
-                ),
-            ).sanitized()
+                filterModeRaw = prefs.getString(GestureConfig.KEY_FILTER_MODE, null),
+                hasBlacklistKey = hasBlacklistKey,
+                blacklistRaw = if (hasBlacklistKey) {
+                    prefs.getStringSet(GestureConfig.KEY_BLACKLIST_PACKAGES, null)
+                } else {
+                    null
+                },
+                whitelistRaw = prefs.getStringSet(GestureConfig.KEY_WHITELIST_PACKAGES, null),
+                legacyExcludedRaw = if (hasBlacklistKey) {
+                    null
+                } else {
+                    prefs.getString(GestureConfig.KEY_EXCLUDED_PACKAGES, null)
+                },
+            )
+            _config.value = loaded
+            loaded
         } catch (_: Throwable) {
-            GestureConfig()
+            _config.value
         }
     }
 
     fun writeConfig(context: Context, config: GestureConfig): Boolean {
-        val prefs = remotePreferencesOrNull(context) ?: return false
         val clean = config.sanitized()
+        _config.value = clean
+        val prefs = remotePreferencesOrNull(context) ?: return false
         return runCatching {
             prefs.edit()
                 .putBoolean(GestureConfig.KEY_ENABLED, clean.enabled)
@@ -135,10 +152,10 @@ object XposedServiceBridge {
                 .putBoolean(GestureConfig.KEY_SPREAD_TO_EXIT, clean.spreadToExit)
                 .putInt(GestureConfig.KEY_THRESHOLD_DP, clean.thresholdDp)
                 .putBoolean(GestureConfig.KEY_IGNORE_KEYGUARD, clean.ignoreOnKeyguard)
-                .putString(
-                    GestureConfig.KEY_EXCLUDED_PACKAGES,
-                    GestureConfig.encodeExcludedPackages(clean.excludedPackages),
-                )
+                .putString(GestureConfig.KEY_FILTER_MODE, clean.filterMode.storageValue)
+                .putStringSet(GestureConfig.KEY_BLACKLIST_PACKAGES, HashSet(clean.blacklistPackages))
+                .putStringSet(GestureConfig.KEY_WHITELIST_PACKAGES, HashSet(clean.whitelistPackages))
+                .remove(GestureConfig.KEY_EXCLUDED_PACKAGES)
                 .apply()
             true
         }.getOrDefault(false)

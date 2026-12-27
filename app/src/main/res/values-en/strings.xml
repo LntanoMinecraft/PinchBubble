@@ -54,17 +54,36 @@
     <string name="gesture_threshold_hint_strict">Strict (%1$d dp)</string>
     <string name="msg_prefs_unavailable">LSPosed service disconnected; cannot save config</string>
 
-    <!-- Anti-mistouch & Exclusions -->
-    <string name="guard_section_title">Exclusions</string>
+    <!-- Anti-mistouch & Per-app Rules -->
+    <string name="guard_section_title">Exclusions &amp; App Filter</string>
     <string name="guard_keyguard_title">Ignore on lock screen</string>
     <string name="guard_keyguard_subtitle">Disable bubble gestures while device is locked</string>
-    <string name="guard_excluded_title">Excluded apps</string>
-    <string name="guard_excluded_summary_empty">Launcher and System UI are excluded by default</string>
-    <string name="guard_excluded_summary_count">%1$d apps excluded (plus Launcher &amp; System UI)</string>
-    <string name="excluded_sheet_title">Excluded Apps</string>
-    <string name="excluded_sheet_subtitle">Selected apps ignore pinch-to-bubble when in foreground</string>
+    <string name="guard_app_filter_title">Per-app control</string>
+    <string name="guard_app_filter_summary_blacklist_empty">Blacklist · All apps enabled (except Launcher &amp; System UI)</string>
+    <string name="guard_app_filter_summary_blacklist_count">Blacklist · %1$d apps disabled</string>
+    <string name="guard_app_filter_summary_whitelist_empty">Whitelist · No apps enabled yet</string>
+    <string name="guard_app_filter_summary_whitelist_count">Whitelist · %1$d apps enabled</string>
+    <string name="app_filter_title">Per-app Control</string>
+    <string name="app_filter_mode_blacklist">Blacklist</string>
+    <string name="app_filter_mode_whitelist">Whitelist</string>
+    <string name="app_filter_mode_blacklist_chip">Blacklist (Exclude)</string>
+    <string name="app_filter_mode_whitelist_chip">Whitelist (Only)</string>
+    <string name="app_filter_desc_blacklist">All apps are enabled by default except those selected below. Launcher and System UI stay excluded.</string>
+    <string name="app_filter_desc_whitelist">All apps are disabled by default; only selected apps can enter bubbles. Launcher and System UI stay excluded.</string>
+    <string name="app_filter_selected_count">%1$d selected</string>
+    <string name="app_filter_chip_all">All</string>
+    <string name="app_filter_chip_selected">Selected</string>
+    <string name="app_filter_chip_games">Games</string>
+    <string name="app_filter_chip_system">System</string>
+    <string name="app_filter_visible_count">%1$d shown</string>
+    <string name="app_filter_select_all_current">Select all</string>
+    <string name="app_filter_clear_current">Clear</string>
+    <string name="app_filter_badge_game">Game</string>
+    <string name="app_filter_badge_system">System</string>
+    <string name="app_filter_manual_title">Add package</string>
+    <string name="app_filter_manual_desc">Add a package without a launcher icon to the current %1$s.</string>
     <string name="excluded_search_placeholder">Search app name or package</string>
-    <string name="excluded_manual_placeholder">Add package manually, e.g. com.example.game</string>
+    <string name="excluded_manual_placeholder">e.g. com.example.game</string>
     <string name="excluded_manual_add">Add</string>
     <string name="excluded_empty_search">No matching apps</string>
     <string name="excluded_uninstalled_label">Not installed</string>

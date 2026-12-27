@@ -2,6 +2,7 @@ package com.lntano.pinchbubble.hook
 
 import android.app.ActivityManager
 import android.app.TaskInfo
+import com.lntano.pinchbubble.model.GestureConfig
 import java.lang.ref.WeakReference
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -9,6 +10,40 @@ import java.lang.reflect.Method
 /**
  * 气泡状态机纯逻辑闸门与辅助选择器（零 UI / R / AndroidX 依赖，可在 JVM 单元测试直接验证）。
  */
+internal sealed class ForegroundLookupResult {
+    data class Package(val packageName: String) : ForegroundLookupResult()
+    data class SystemSurface(val reason: String, val packageName: String? = null) : ForegroundLookupResult()
+    data object Unavailable : ForegroundLookupResult()
+}
+
+/**
+ * 结合黑白名单配置、三态气泡展开状态与前台包名，在首次 3/4 指落屏时输出一次性门控决策。
+ * 仅在明确读到 isStackExpanded == false 时拦截退出手势；为 null（反射失败）时回退原有退出逻辑，绝不锁死退出。
+ */
+internal object GestureGateEvaluator {
+    fun evaluate(
+        config: GestureConfig,
+        isStackExpanded: Boolean?,
+        foreground: ForegroundLookupResult,
+        homePackage: String?,
+    ): GestureGateDecision {
+        val allowSpread = config.spreadToExit && (isStackExpanded != false)
+        val allowPinch = if (!config.pinchToEnter || isStackExpanded == true) {
+            false
+        } else {
+            when (foreground) {
+                is ForegroundLookupResult.SystemSurface -> false
+                ForegroundLookupResult.Unavailable -> config.isPinchAllowedForUnknownForeground()
+                is ForegroundLookupResult.Package -> !config.shouldIgnorePackage(foreground.packageName, homePackage)
+            }
+        }
+        return GestureGateDecision(
+            allowPinch = allowPinch,
+            allowSpread = allowSpread,
+        )
+    }
+}
+
 internal object BubbleStateConstants {
     const val WINDOWING_MODE_FULLSCREEN = 1
     const val ACTIVITY_TYPE_HOME = 2

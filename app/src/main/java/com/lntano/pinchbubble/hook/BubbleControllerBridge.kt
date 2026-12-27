@@ -117,6 +117,86 @@ internal class BubbleControllerBridge(
     }
 
     /**
+     * 无锁只读三态气泡展开快照：
+     * - true：任一视图/数据字段明确读出已展开
+     * - false：至少一个字段读取成功且均为未展开
+     * - null：控制器未就绪或三个字段全部反射失败（调用方应回退原有退出逻辑，避免锁死退出手势）
+     */
+    fun isStackExpandedSnapshot(): Boolean? {
+        val controller = controllerRef ?: return null
+        return try {
+            var anyReadable = false
+
+            val stackView = getFieldValue(controller, "mStackView")
+            if (stackView != null) {
+                val expanded = getBooleanFieldOrNull(stackView, "mIsExpanded")
+                if (expanded != null) {
+                    anyReadable = true
+                    if (expanded) return true
+                }
+            }
+
+            val layerView = getFieldValue(controller, "mLayerView")
+            if (layerView != null) {
+                val expanded = getBooleanFieldOrNull(layerView, "mIsExpanded")
+                    ?: (invokeNoArgOrNull(layerView, "isExpanded") as? Boolean)
+                if (expanded != null) {
+                    anyReadable = true
+                    if (expanded) return true
+                }
+            }
+
+            val bubbleData = getFieldValue(controller, "mBubbleData")
+            if (bubbleData != null) {
+                val expanded = getBooleanFieldOrNull(bubbleData, "mExpanded")
+                    ?: (invokeNoArgOrNull(bubbleData, "isExpanded") as? Boolean)
+                if (expanded != null) {
+                    anyReadable = true
+                    if (expanded) return true
+                }
+            }
+
+            if (anyReadable) false else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 供第 3 指落下门控使用：解析全屏可见前台任务包名（topActivity -> baseActivity -> realActivity）。
+     */
+    fun resolveForegroundForGate(
+        runningTasks: List<ActivityManager.RunningTaskInfo>,
+        homePackage: String?,
+    ): ForegroundLookupResult {
+        if (runningTasks.isEmpty()) return ForegroundLookupResult.Unavailable
+        return try {
+            val candidates = runningTasks.mapIndexed { index, task -> toCandidate(index, task) }
+            when (val decision = ForegroundTaskSelector.select(candidates, emptySet())) {
+                is ForegroundTaskDecision.Selected -> {
+                    val pkg = decision.candidate.packageName
+                    when {
+                        pkg.isNullOrBlank() -> ForegroundLookupResult.Unavailable
+                        pkg == GestureConfig.SYSTEMUI_PACKAGE ||
+                            pkg == GestureConfig.MODULE_PACKAGE ||
+                            (!homePackage.isNullOrBlank() && pkg == homePackage) ->
+                            ForegroundLookupResult.SystemSurface("builtin excluded", pkg)
+                        else -> ForegroundLookupResult.Package(pkg)
+                    }
+                }
+
+                is ForegroundTaskDecision.Ignored -> when (decision.reason) {
+                    "home launcher", "recents", "system overlay" ->
+                        ForegroundLookupResult.SystemSurface(decision.reason, decision.packageName)
+                    else -> ForegroundLookupResult.Unavailable
+                }
+            }
+        } catch (_: Throwable) {
+            ForegroundLookupResult.Unavailable
+        }
+    }
+
+    /**
      * 将当前最顶层全屏前台应用转入气泡模式。
      * 优先走 expandStackAndSelectBubble(RunningTaskInfo, ...) 的 convert-task 路径，
      * 仅在找不到重载或任务缺少 token/baseActivity 时回退到 intent-fallback。
@@ -205,7 +285,7 @@ internal class BubbleControllerBridge(
                 if (config.shouldIgnorePackage(packageName, homePackage)) {
                     logger(
                         Log.INFO,
-                        "${pointerCount}-finger pinch ignored (excluded): $packageName (pending=${state.pendingTransitionCount}, selected=$selectedLabel)",
+                        "${pointerCount}-finger pinch ignored (${config.filterMode.storageValue}): $packageName (pending=${state.pendingTransitionCount}, selected=$selectedLabel)",
                         null,
                     )
                     return@runOnBubbleMain
@@ -593,7 +673,9 @@ internal class BubbleControllerBridge(
     }
 
     private fun toCandidate(index: Int, task: ActivityManager.RunningTaskInfo): ForegroundTaskCandidate {
-        val pkg = task.topActivity?.packageName ?: task.baseActivity?.packageName
+        val pkg = task.topActivity?.packageName
+            ?: task.baseActivity?.packageName
+            ?: readComponentPackageName(task, "realActivity")
         val windowingMode = invokeNoArgOrNull(task, "getWindowingMode") as? Int
         val activityType = (invokeNoArgOrNull(task, "getActivityType") as? Int)
             ?: getIntFieldOrNull(task, "topActivityType")
@@ -756,8 +838,17 @@ internal class BubbleControllerBridge(
     }
 
     private fun getBooleanField(target: Any, fieldName: String, defaultValue: Boolean): Boolean {
-        val field = findField(target.javaClass, fieldName) ?: return defaultValue
-        return runCatching { field.getBoolean(target) }.getOrDefault(defaultValue)
+        return getBooleanFieldOrNull(target, fieldName) ?: defaultValue
+    }
+
+    private fun getBooleanFieldOrNull(target: Any, fieldName: String): Boolean? {
+        val field = findField(target.javaClass, fieldName) ?: return null
+        return runCatching { field.getBoolean(target) }.getOrNull()
+    }
+
+    private fun readComponentPackageName(target: Any, fieldName: String): String? {
+        val component = getFieldValue(target, fieldName) as? android.content.ComponentName ?: return null
+        return component.packageName
     }
 
     private fun findField(clazz: Class<*>, name: String): Field? {

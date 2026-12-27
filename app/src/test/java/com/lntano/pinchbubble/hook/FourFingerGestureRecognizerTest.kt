@@ -1,5 +1,6 @@
 package com.lntano.pinchbubble.hook
 
+import com.lntano.pinchbubble.model.FilterMode
 import com.lntano.pinchbubble.model.GestureConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -405,7 +406,7 @@ class FourFingerGestureRecognizerTest {
 
     @Test
     fun shouldIgnorePackage_excludesSystemUiSelfLauncherAndUserDenylist() {
-        val config = GestureConfig(excludedPackages = setOf("com.miHoYo.GenshinImpact"))
+        val config = GestureConfig(blacklistPackages = setOf("com.miHoYo.GenshinImpact"))
         val home = "com.google.android.apps.nexuslauncher"
 
         assertTrue(config.shouldIgnorePackage(null, home))
@@ -415,6 +416,271 @@ class FourFingerGestureRecognizerTest {
         assertTrue(config.shouldIgnorePackage(home, home))
         assertTrue(config.shouldIgnorePackage("com.miHoYo.GenshinImpact", home))
         assertFalse(config.shouldIgnorePackage("com.google.android.calculator", home))
+    }
+
+    @Test
+    fun filterMode_blacklistAndWhitelist_enforcesRulesAndBuiltinExclusions() {
+        val home = "com.google.android.apps.nexuslauncher"
+        val blacklist = setOf("com.miHoYo.GenshinImpact")
+        val whitelist = setOf(
+            "com.example.reader",
+            home,
+            GestureConfig.SYSTEMUI_PACKAGE,
+            GestureConfig.MODULE_PACKAGE,
+        )
+
+        val blacklistConfig = GestureConfig(
+            filterMode = FilterMode.BLACKLIST,
+            blacklistPackages = blacklist,
+            whitelistPackages = whitelist,
+        ).sanitized()
+        assertFalse(blacklistConfig.shouldIgnorePackage("com.example.other", home))
+        assertTrue(blacklistConfig.shouldIgnorePackage("com.miHoYo.GenshinImpact", home))
+        assertTrue(blacklistConfig.shouldIgnorePackage(home, home))
+        assertTrue(blacklistConfig.shouldIgnorePackage(GestureConfig.SYSTEMUI_PACKAGE, home))
+        assertTrue(blacklistConfig.shouldIgnorePackage(GestureConfig.MODULE_PACKAGE, home))
+        assertEquals(blacklist, blacklistConfig.activeFilterPackages)
+
+        // 切换到白名单后，原黑名单集合独立保留且内置排除不可绕过
+        val whitelistConfig = blacklistConfig.copy(filterMode = FilterMode.WHITELIST).sanitized()
+        assertEquals(blacklist, whitelistConfig.blacklistPackages)
+        assertEquals(whitelist, whitelistConfig.activeFilterPackages)
+        assertFalse(whitelistConfig.shouldIgnorePackage("com.example.reader", home))
+        assertTrue(whitelistConfig.shouldIgnorePackage("com.example.other", home))
+        assertTrue(whitelistConfig.shouldIgnorePackage(home, home))
+        assertTrue(whitelistConfig.shouldIgnorePackage(GestureConfig.SYSTEMUI_PACKAGE, home))
+        assertTrue(whitelistConfig.shouldIgnorePackage(GestureConfig.MODULE_PACKAGE, home))
+    }
+
+    @Test
+    fun legacyMigration_usesContainsBlacklistKeyNotIsEmpty() {
+        // 场景 1：尚未迁移（!hasBlacklistKey），自动从旧 excluded_packages 迁移
+        val migrated = GestureConfig.fromRaw(
+            enabled = true,
+            pinchToEnter = true,
+            spreadToExit = true,
+            thresholdDp = 40,
+            ignoreOnKeyguard = true,
+            filterModeRaw = null,
+            hasBlacklistKey = false,
+            blacklistRaw = null,
+            whitelistRaw = null,
+            legacyExcludedRaw = "com.game.a\ncom.game.b",
+        )
+        assertEquals(FilterMode.BLACKLIST, migrated.filterMode)
+        assertEquals(setOf("com.game.a", "com.game.b"), migrated.blacklistPackages)
+        assertTrue(migrated.whitelistPackages.isEmpty())
+
+        // 场景 2：已迁移（hasBlacklistKey = true），即使黑名单被手动清空也绝不复活旧键
+        val cleared = GestureConfig.fromRaw(
+            enabled = true,
+            pinchToEnter = true,
+            spreadToExit = true,
+            thresholdDp = 40,
+            ignoreOnKeyguard = true,
+            filterModeRaw = "BLACKLIST",
+            hasBlacklistKey = true,
+            blacklistRaw = emptySet(),
+            whitelistRaw = setOf("com.example.reader"),
+            legacyExcludedRaw = "com.game.a",
+        )
+        assertTrue(cleared.blacklistPackages.isEmpty())
+        assertEquals(setOf("com.example.reader"), cleared.whitelistPackages)
+
+        // 场景 3：全新安装，回退 BLACKLIST + 空集合
+        val fresh = GestureConfig.fromRaw(
+            enabled = true,
+            pinchToEnter = true,
+            spreadToExit = true,
+            thresholdDp = 40,
+            ignoreOnKeyguard = true,
+            filterModeRaw = "UNKNOWN_VALUE",
+            hasBlacklistKey = false,
+            blacklistRaw = null,
+            whitelistRaw = null,
+            legacyExcludedRaw = null,
+        )
+        assertEquals(FilterMode.BLACKLIST, fresh.filterMode)
+        assertTrue(fresh.blacklistPackages.isEmpty())
+        assertTrue(fresh.whitelistPackages.isEmpty())
+    }
+
+    @Test
+    fun gestureGateDecision_unknownForegroundAndTriStateExpanded() {
+        val home = "com.google.android.apps.nexuslauncher"
+        val blacklistCfg = GestureConfig(
+            filterMode = FilterMode.BLACKLIST,
+            blacklistPackages = setOf("com.game.genshin"),
+        )
+        val whitelistCfg = GestureConfig(
+            filterMode = FilterMode.WHITELIST,
+            whitelistPackages = setOf("com.example.reader"),
+        )
+
+        // 未知前台包名：黑名单放行捏合，白名单忽略捏合
+        val unknownBlacklist = GestureGateEvaluator.evaluate(
+            config = blacklistCfg,
+            isStackExpanded = false,
+            foreground = ForegroundLookupResult.Unavailable,
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = true, allowSpread = false), unknownBlacklist)
+
+        val unknownWhitelist = GestureGateEvaluator.evaluate(
+            config = whitelistCfg,
+            isStackExpanded = false,
+            foreground = ForegroundLookupResult.Unavailable,
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = false, allowSpread = false), unknownWhitelist)
+        assertTrue(unknownWhitelist.isCompletelyIgnored)
+
+        // 系统桌面 / 最近任务：无论黑白名单均禁止捏合
+        val systemBlacklist = GestureGateEvaluator.evaluate(
+            config = blacklistCfg,
+            isStackExpanded = false,
+            foreground = ForegroundLookupResult.SystemSurface("home launcher", home),
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = false, allowSpread = false), systemBlacklist)
+
+        val systemWhitelist = GestureGateEvaluator.evaluate(
+            config = whitelistCfg,
+            isStackExpanded = false,
+            foreground = ForegroundLookupResult.SystemSurface("recents", home),
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = false, allowSpread = false), systemWhitelist)
+
+        // 已展开气泡且前台为黑名单游戏：拦截捏合但放行退出
+        val expandedGame = GestureGateEvaluator.evaluate(
+            config = blacklistCfg,
+            isStackExpanded = true,
+            foreground = ForegroundLookupResult.Package("com.game.genshin"),
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = false, allowSpread = true), expandedGame)
+
+        // 三态展开为 null（三个字段反射失败）：不锁死退出手势，回退原有退出逻辑
+        val unknownExpandedGame = GestureGateEvaluator.evaluate(
+            config = blacklistCfg,
+            isStackExpanded = null,
+            foreground = ForegroundLookupResult.Package("com.game.genshin"),
+            homePackage = home,
+        )
+        assertEquals(GestureGateDecision(allowPinch = false, allowSpread = true), unknownExpandedGame)
+    }
+
+    @Test
+    fun threeFingerDown_evaluatesOnceAndIgnoresEntireGestureUntilFinalUpOrCancel() {
+        val recognizer = FourFingerGestureRecognizer()
+        val config = GestureConfig(enabled = true, thresholdDp = 30)
+        val density = 2.0f // 60px
+        var evaluations = 0
+        val denyAll: () -> GestureGateDecision = {
+            evaluations++
+            GestureGateDecision(allowPinch = false, allowSpread = false)
+        }
+
+        // 3 指落下触发一次判定，命中忽略
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_000L, trianglePointers(300f), density, config, denyAll,
+            ),
+        )
+        assertEquals(1, evaluations)
+
+        // 移动、4 指落下、单指抬起（4->3、3->2）、再次 3 指落下均不得重复判定或触发
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.MOVE, true, 1_050L, trianglePointers(150f), density, config, denyAll,
+            ),
+        )
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_080L, squarePointers(300f), density, config, denyAll,
+            ),
+        )
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.POINTER_UP, true, 1_110L, trianglePointers(250f), density, config, denyAll,
+            ),
+        )
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.POINTER_UP, true, 1_140L, trianglePointers(250f).take(2), density, config, denyAll,
+            ),
+        )
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_170L, trianglePointers(250f), density, config, denyAll,
+            ),
+        )
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.MOVE, true, 1_220L, trianglePointers(100f), density, config, denyAll,
+            ),
+        )
+        assertEquals(1, evaluations)
+
+        // 最终全部手指抬起（ACTION_UP/CANCEL）后复位，下一段触摸可重新判定
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.UP_OR_CANCEL, true, 1_300L, emptyList(), density, config, denyAll,
+            ),
+        )
+        val allowAll: () -> GestureGateDecision = {
+            evaluations++
+            GestureGateDecision(allowPinch = true, allowSpread = true)
+        }
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_400L, trianglePointers(300f), density, config, allowAll,
+            ),
+        )
+        assertEquals(2, evaluations)
+        assertEquals(
+            GestureAction.PINCH_ENTER_BUBBLE,
+            recognizer.onTouchFrame(
+                TouchPhase.MOVE, true, 1_480L, trianglePointers(200f), density, config, allowAll,
+            ),
+        )
+    }
+
+    @Test
+    fun threeFingerDown_expandedBubbleOverBlacklistedGame_allowsSpreadAndBlocksPinch() {
+        val recognizer = FourFingerGestureRecognizer()
+        val config = GestureConfig(enabled = true, thresholdDp = 30)
+        val density = 2.0f // 60px
+        var evaluations = 0
+        val spreadOnly: () -> GestureGateDecision = {
+            evaluations++
+            GestureGateDecision(allowPinch = false, allowSpread = true)
+        }
+
+        // 3 指落下判定一次，仅放行张开退出；紧接 4 指重锚定复用判定结果不重查
+        recognizer.onTouchFrame(
+            TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_000L, trianglePointers(300f), density, config, spreadOnly,
+        )
+        recognizer.onTouchFrame(
+            TouchPhase.DOWN_OR_POINTER_DOWN, true, 1_040L, squarePointers(300f), density, config, spreadOnly,
+        )
+        assertEquals(1, evaluations)
+
+        // 收拢被阻止
+        assertNull(
+            recognizer.onTouchFrame(
+                TouchPhase.MOVE, true, 1_100L, squarePointers(150f), density, config, spreadOnly,
+            ),
+        )
+        // 同一次手势反向张开超过起点阈值后仍允许退出气泡
+        assertEquals(
+            GestureAction.SPREAD_EXIT_BUBBLE,
+            recognizer.onTouchFrame(
+                TouchPhase.MOVE, true, 1_180L, squarePointers(380f), density, config, spreadOnly,
+            ),
+        )
+        assertEquals(1, evaluations)
     }
 
     @Test

@@ -54,17 +54,36 @@
     <string name="gesture_threshold_hint_strict">防误触（%1$d dp）</string>
     <string name="msg_prefs_unavailable">LSPosed 服务未连接，无法写入配置</string>
 
-    <!-- 防误触与排除列表 -->
-    <string name="guard_section_title">防误触与排除</string>
+    <!-- 防误触与分应用控制 -->
+    <string name="guard_section_title">防误触与分应用控制</string>
     <string name="guard_keyguard_title">锁屏时自动忽略</string>
     <string name="guard_keyguard_subtitle">锁屏界面不响应三指 / 四指手势</string>
-    <string name="guard_excluded_title">排除应用列表</string>
-    <string name="guard_excluded_summary_empty">默认已排除系统桌面与 SystemUI</string>
-    <string name="guard_excluded_summary_count">已排除 %1$d 个应用（另含默认桌面与 SystemUI）</string>
-    <string name="excluded_sheet_title">排除应用</string>
-    <string name="excluded_sheet_subtitle">勾选项在屏幕前台时不触发收拢进气泡</string>
+    <string name="guard_app_filter_title">分应用控制</string>
+    <string name="guard_app_filter_summary_blacklist_empty">黑名单 · 默认全部启用（另排除桌面与 SystemUI）</string>
+    <string name="guard_app_filter_summary_blacklist_count">黑名单 · 已禁用 %1$d 个应用</string>
+    <string name="guard_app_filter_summary_whitelist_empty">白名单 · 暂未启用任何应用</string>
+    <string name="guard_app_filter_summary_whitelist_count">白名单 · 仅限 %1$d 个应用</string>
+    <string name="app_filter_title">分应用控制</string>
+    <string name="app_filter_mode_blacklist">黑名单</string>
+    <string name="app_filter_mode_whitelist">白名单</string>
+    <string name="app_filter_mode_blacklist_chip">黑名单（排除选中）</string>
+    <string name="app_filter_mode_whitelist_chip">白名单（仅限选中）</string>
+    <string name="app_filter_desc_blacklist">默认所有应用启用，仅下列选中应用禁用进气泡；另内置排除桌面与 SystemUI。</string>
+    <string name="app_filter_desc_whitelist">默认全部禁用，仅下列选中应用允许进气泡；桌面与 SystemUI 始终内置排除。</string>
+    <string name="app_filter_selected_count">已选 %1$d 项</string>
+    <string name="app_filter_chip_all">全部</string>
+    <string name="app_filter_chip_selected">已选</string>
+    <string name="app_filter_chip_games">游戏</string>
+    <string name="app_filter_chip_system">系统应用</string>
+    <string name="app_filter_visible_count">当前 %1$d 项</string>
+    <string name="app_filter_select_all_current">全选当前</string>
+    <string name="app_filter_clear_current">清空当前</string>
+    <string name="app_filter_badge_game">游戏</string>
+    <string name="app_filter_badge_system">系统</string>
+    <string name="app_filter_manual_title">手动添加包名</string>
+    <string name="app_filter_manual_desc">将无桌面图标的应用包名加入当前%1$s。</string>
     <string name="excluded_search_placeholder">搜索应用名或包名</string>
-    <string name="excluded_manual_placeholder">手动添加包名，例如 com.example.game</string>
+    <string name="excluded_manual_placeholder">例如 com.example.game</string>
     <string name="excluded_manual_add">添加</string>
     <string name="excluded_empty_search">未找到匹配的应用</string>
     <string name="excluded_uninstalled_label">未安装应用</string>
